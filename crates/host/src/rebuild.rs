@@ -99,6 +99,17 @@ pub fn build(rom: &Path, output: &Path) -> Result<(), String> {
 }
 
 fn build_with(layout: &Layout, rom: &Path, output: &Path) -> Result<(), String> {
+    validate(rom)?;
+    build_validated(layout, rom, output)
+}
+
+pub fn prepare(rom: &Path, output: &Path) -> Result<(), String> {
+    validate(rom).inspect_err(|reason| println!("wrong-input game {reason}"))?;
+    println!("progress 0.1 Compiling the game library");
+    build_validated(&Layout::current(), rom, output)
+}
+
+fn build_validated(layout: &Layout, rom: &Path, output: &Path) -> Result<(), String> {
     if !output
         .extension()
         .is_some_and(|ext| ext.eq_ignore_ascii_case("dll"))
@@ -106,7 +117,6 @@ fn build_with(layout: &Layout, rom: &Path, output: &Path) -> Result<(), String> 
     {
         return Err("Invalid library path".into());
     }
-    validate(rom)?;
     let tool = resolve_tool(layout)?;
     let parent = output.parent().ok_or("Invalid library path")?;
     fs::create_dir_all(parent).map_err(|e| format!("{}: {e}", parent.display()))?;
@@ -128,16 +138,68 @@ fn generate(
     stage: &Path,
     output: &Path,
 ) -> Result<(), String> {
-    run(Command::new(tool)
+    let mut command = Command::new(tool);
+    command
         .arg("build")
         .arg(rom)
         .arg(stage)
         .arg("--overrides")
-        .arg(layout.overrides()))?;
+        .arg(layout.overrides());
+    configure_environment(&mut command, layout)?;
+    run(&mut command)?;
     let library = stage.join(title_mirai::GENERATED_LIB);
     // Release the validation handle before the rename, otherwise Windows locks the DLL.
     drop(crate::checked_library(layout, Some(&library))?);
     fs::rename(library, output).map_err(|e| format!("{}: {e}", output.display()))
+}
+
+/// The operating system's own directories, kept on a release build's isolated PATH.
+#[cfg(windows)]
+fn system_dirs() -> Vec<PathBuf> {
+    use std::os::windows::ffi::OsStringExt;
+    use windows::Win32::System::SystemInformation::{GetSystemDirectoryW, GetWindowsDirectoryW};
+
+    fn query(get: unsafe fn(Option<&mut [u16]>) -> u32) -> Option<PathBuf> {
+        let mut buffer = vec![0u16; 32768];
+        // SAFETY: the buffer lives through the call and is larger than any directory path.
+        let len = unsafe { get(Some(&mut buffer)) } as usize;
+        if len == 0 || len >= buffer.len() {
+            return None;
+        }
+        buffer.truncate(len);
+        Some(PathBuf::from(std::ffi::OsString::from_wide(&buffer)))
+    }
+
+    let mut dirs = Vec::new();
+    for path in [query(GetSystemDirectoryW), query(GetWindowsDirectoryW)]
+        .into_iter()
+        .flatten()
+    {
+        if !dirs.contains(&path) {
+            dirs.push(path);
+        }
+    }
+    dirs
+}
+
+#[cfg(not(windows))]
+fn system_dirs() -> Vec<PathBuf> {
+    vec![PathBuf::from("/usr/bin"), PathBuf::from("/bin")]
+}
+
+/// A release build gives the recompiler its own C compiler and a PATH holding only the
+/// bundled toolchain and the system directories, so a developer's compiler never leaks in.
+/// A source checkout leaves the command's environment untouched.
+fn configure_environment(command: &mut Command, layout: &Layout) -> Result<(), String> {
+    if !layout.is_release() {
+        return Ok(());
+    }
+    let dirs = std::iter::once(layout.toolchain_bin()).chain(system_dirs());
+    let path = std::env::join_paths(dirs)
+        .map_err(|e| format!("toolchain directory cannot be in PATH: {e}"))?;
+    command.env("CC", layout.clang());
+    command.env("PATH", path);
+    Ok(())
 }
 
 #[cfg(test)]
@@ -168,6 +230,11 @@ mod tests {
         dir
     }
 
+    fn write_clang(layout: &Layout) {
+        fs::create_dir_all(layout.clang().parent().unwrap()).unwrap();
+        fs::write(layout.clang(), b"").unwrap();
+    }
+
     #[test]
     fn release_layout_never_runs_a_script_for_a_missing_tool() {
         let root = temp("release-tool");
@@ -185,6 +252,7 @@ mod tests {
 
         fs::create_dir_all(layout.tool().parent().unwrap()).unwrap();
         fs::write(layout.tool(), b"").unwrap();
+        write_clang(&layout);
         assert_eq!(resolve_tool(&layout).unwrap(), layout.tool());
         fs::remove_dir_all(&root).unwrap();
     }
@@ -195,6 +263,7 @@ mod tests {
         let layout = Layout::release(root.clone());
         fs::create_dir_all(layout.tool().parent().unwrap()).unwrap();
         fs::write(layout.tool(), b"").unwrap();
+        write_clang(&layout);
 
         let error = resolve_tool(&layout).unwrap_err();
         assert!(
@@ -202,6 +271,66 @@ mod tests {
             "{error}"
         );
         assert!(!error.contains(".ps1"), "{error}");
+        fs::remove_dir_all(&root).unwrap();
+    }
+
+    #[test]
+    fn release_layout_reports_missing_bundled_clang() {
+        let root = temp("release-clang");
+        let layout = Layout::release(root.clone());
+        fs::create_dir_all(layout.tool().parent().unwrap()).unwrap();
+        fs::write(layout.tool(), b"").unwrap();
+        fs::create_dir_all(layout.overrides()).unwrap();
+
+        let error = resolve_tool(&layout).unwrap_err();
+        assert!(
+            error.contains(&layout.clang().display().to_string()),
+            "{error}"
+        );
+        assert!(error.contains("tools/toolchain/bin/clang.exe"), "{error}");
+        assert!(!error.contains(".ps1"), "{error}");
+        fs::remove_dir_all(&root).unwrap();
+    }
+
+    #[test]
+    fn release_environment_uses_bundled_clang_and_isolated_path() {
+        let root = temp("release-env");
+        let layout = Layout::release(root.clone());
+        let mut command = Command::new(layout.tool());
+        configure_environment(&mut command, &layout).unwrap();
+        let envs: std::collections::HashMap<std::ffi::OsString, std::ffi::OsString> = command
+            .get_envs()
+            .map(|(key, value)| (key.to_owned(), value.unwrap().to_owned()))
+            .collect();
+        assert_eq!(
+            envs.get(std::ffi::OsStr::new("CC")),
+            Some(&layout.clang().into_os_string())
+        );
+        let path = envs.get(std::ffi::OsStr::new("PATH")).unwrap();
+        let entries: Vec<PathBuf> = std::env::split_paths(path).collect();
+        assert_eq!(entries[0], layout.toolchain_bin());
+        let system = system_dirs();
+        assert!(!system.is_empty());
+        for dir in &system {
+            assert!(entries.contains(dir), "{dir:?} not in {entries:?}");
+        }
+        assert!(entries
+            .iter()
+            .all(|dir| *dir == layout.toolchain_bin() || system.contains(dir)));
+        #[cfg(windows)]
+        assert!(system.iter().any(|dir| dir
+            .file_name()
+            .is_some_and(|n| n.eq_ignore_ascii_case("System32"))));
+        fs::remove_dir_all(&root).unwrap();
+    }
+
+    #[test]
+    fn source_environment_is_left_untouched() {
+        let root = temp("source-env");
+        let layout = Layout::source(root.clone());
+        let mut command = Command::new(layout.tool());
+        configure_environment(&mut command, &layout).unwrap();
+        assert_eq!(command.get_envs().count(), 0);
         fs::remove_dir_all(&root).unwrap();
     }
 

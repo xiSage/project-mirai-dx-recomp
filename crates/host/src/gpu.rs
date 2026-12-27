@@ -455,6 +455,7 @@ impl Renderer for TracingRenderer {
 /// the GPU as the rest of the host sees it: a decoder, the counters the report prints, and
 /// the way back out to a framebuffer the guest wrote
 pub struct Gpu {
+    capture_transfers: u8,
     core: zakuro_gpu::Gpu,
     renderer: TracingRenderer,
     /// command lists walked so far
@@ -477,6 +478,7 @@ impl Gpu {
     pub fn new() -> Gpu {
         let core = zakuro_gpu::Gpu::new();
         Gpu {
+            capture_transfers: 0,
             core,
             renderer: TracingRenderer {
                 inner: SoftwareRenderer::default(),
@@ -487,6 +489,11 @@ impl Gpu {
             buffer_swaps: 0,
             rejected_registers: 0,
         }
+    }
+
+    pub fn arm_photo_capture(&mut self) {
+        // Cover both screens and the delay between input polling and the shutter.
+        self.capture_transfers = 32;
     }
 
     fn count(&mut self, command: &str) {
@@ -698,6 +705,25 @@ impl Gpu {
             output_dimensions,
             flags,
         );
+        // the host GPU keeps a transfer's output in the surface it made, and guest memory only
+        // gets it back when something asks. The screen buffers are such outputs, and the title
+        // reads them back for its own picture capture, so bring them down as the transfer lands,
+        // the way they sit in memory on the console.
+        let pixels = (output_dimensions & 0xFFFF).saturating_mul(output_dimensions >> 16);
+        let span = pixels.saturating_mul(4);
+        let output_end = output.saturating_add(span);
+        let scans_out = self.capture_transfers != 0
+            && self.core.framebuffers.iter().any(|config| {
+                [config.address_left(), config.address_right()]
+                    .into_iter()
+                    .any(|screen| {
+                        screen != 0 && output < screen.saturating_add(span) && screen < output_end
+                    })
+            });
+        if scans_out && span != 0 {
+            self.capture_transfers -= 1;
+            self.core.sync_memory(&mut guest, output, span);
+        }
         if std::env::var_os("MIRAI_GPU_FILL").is_some() {
             // what the copy left behind: a screen that stays one colour through every transfer is
             // either this copy writing nothing or the source never holding anything else
@@ -1207,6 +1233,26 @@ impl Gpu {
             .get(screen)
             .map(|config| config.color_format())
             .unwrap_or(ColorFormat::Rgba8)
+    }
+
+    /// both screens' current scan-out, the way GSP ImportDisplayCaptureInfo (0x0018)
+    /// reports it: left address, right address, format and stride per screen, top first.
+    /// The addresses stay guest virtual: that is what the guest handed SetBufferSwap and
+    /// what its display transfer expects back.
+    pub fn display_capture_info(&self) -> [u32; 8] {
+        let describe = |config: &zakuro_gpu::FramebufferConfig| {
+            [
+                config.address_left(),
+                config.address_right(),
+                config.format,
+                config.stride,
+            ]
+        };
+        let top = describe(&self.core.framebuffers[0]);
+        let bottom = describe(&self.core.framebuffers[1]);
+        [
+            top[0], top[1], top[2], top[3], bottom[0], bottom[1], bottom[2], bottom[3],
+        ]
     }
 
     /// draw calls the command lists issued: a title that presents frames but issues none is

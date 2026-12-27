@@ -92,6 +92,7 @@ foreach ($entry in $selected) {
     Remove-Item $wav, $errPath, $outPath -ErrorAction SilentlyContinue
 
     Clear-MiraiEnvironment
+    $env:MIRAI_NO_AUDIO = '1'
     $env:MIRAI_INPUT = $inputPath
     $env:MIRAI_STOP_AT = [string]$entry.stop
     $env:MIRAI_SOUND_LOG = '1'

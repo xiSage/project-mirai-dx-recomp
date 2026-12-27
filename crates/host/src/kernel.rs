@@ -239,7 +239,9 @@ pub const GSP_SHARED_MEMORY: u32 = 0x1000_0000;
 /// the block's size: the whole page range `layout` reserves for mappable memory
 pub const GSP_SHARED_SIZE: u32 = crate::layout::SHARED_MEMORY_SIZE;
 /// what a kernel call answers for a handle no process owns
-const INVALID_HANDLE: u32 = 0xD8E0_07F4;
+/// (3dbrew's 0xD8E007F7: "the input handle used with the SVC does not exist in the process
+/// handle-table, or the handle kernel object type does not match the type used by the SVC")
+const INVALID_HANDLE: u32 = 0xD8E0_07F7;
 /// the block a GSP client maps for its interrupt queue and command ring (3dbrew's GSP shared
 /// memory: the queue at 0x0, one command ring per client from 0x800)
 pub const GSP_BLOCK_SIZE: u32 = 0x1000;
@@ -269,12 +271,13 @@ pub struct Apt {
     notify: Option<u32>,
     /// the resume event APT:Initialize hands back
     resume: Option<u32>,
-    /// the parameter the applet manager is holding for the title: sender, signal, buffer.
+    /// the parameter the applet manager is holding for the title: sender, signal, buffer,
+    /// and the object a reply moves to the title (the software keyboard's capture buffer).
     /// APT hands a title a Wakeup parameter as it registers it (`applet_manager.cpp:431`),
     /// and the title's startup sequence reads that parameter before it goes on to present
     /// anything interactive. A host that signals the event but has nothing to hand over
     /// leaves the title's notification handler on its "no parameter" branch.
-    parameter: Option<(u32, u32, Vec<u8>)>,
+    parameter: Option<Parameter>,
     /// the applets `APT:A 0x0018` asked to prepare. Is that applet loaded, the title then
     /// asks with `0x0009` before it sends it a parameter, and it asks once a frame until the
     /// answer turns true: the answer is "yes" for an applet that was prepared.
@@ -290,6 +293,33 @@ pub struct Apt {
     notification: u32,
     /// the software keyboard a title is waiting on, while the user types into the window
     keyboard: Option<Keyboard>,
+    /// a ReceiveParameter the title made while the keyboard was open and nothing was queued.
+    /// The console's APT keeps that call waiting until an applet posts a parameter; answering
+    /// "no data" at once lets the title walk away and never read the keyboard's result.
+    pending_receive: Option<PendingReceive>,
+    /// host event that releases `pending_receive` when the keyboard closes
+    receive_event: Option<u32>,
+}
+
+/// one queued APT parameter. `object` is cloned out as a fresh handle each time the parameter
+/// is answered, the way the console moves the object into the caller's handle table on every
+/// `ReceiveParameter`/`GlanceParameter` reply (`apt.cpp:511-535`, `ipc_helpers.h`).
+#[derive(Clone, Debug)]
+struct Parameter {
+    sender: u32,
+    signal: u32,
+    data: Vec<u8>,
+    object: Option<Object>,
+}
+
+/// the title's ReceiveParameter call that is waiting for the open software keyboard to close
+#[derive(Clone, Debug)]
+struct PendingReceive {
+    base: u32,
+    pc: u32,
+    command: u16,
+    address: u32,
+    wanted: usize,
 }
 
 /// The software keyboard this host answers for. A title starts it with its configuration and a
@@ -322,11 +352,23 @@ const APT_NO_PARAMETER: u32 = 0xD8A0_0D01;
 const SIGNAL_WAKEUP: u32 = 0x1;
 /// a title handing a parameter to an applet it just started
 const SIGNAL_REQUEST: u32 = 0x2;
+/// an applet answering the title (`applet_manager.h`, `Response`)
+const SIGNAL_RESPONSE: u32 = 0x3;
 /// the same, as `CloseLibraryApplet` sends it (`applet_manager.h`, `WakeupByExit`)
 const SIGNAL_WAKEUP_BY_EXIT: u32 = 0xA;
 /// the size of the software keyboard's configuration block, which is also the parameter the
 /// applet hands back when it closes (`software_keyboard.h`, `SoftwareKeyboardConfig`)
 const KEYBOARD_CONFIG: usize = 0x400;
+
+/// The software keyboard answers the title's Request with a shared capture buffer of the size
+/// the title asked for in the first word of the request (`swkbd.cpp:22-45`). The console's
+/// shared memory is page-sized; the title asks for 0xE7000 on a name box.
+fn capture_block_size(payload: &[u8]) -> u32 {
+    let requested = payload.get(..4).map_or(0x1000, |bytes| {
+        u32::from_le_bytes([bytes[0], bytes[1], bytes[2], bytes[3]])
+    });
+    requested.clamp(0x1000, 0x0400_0000).saturating_add(0x0FFF) & !0x0FFF
+}
 
 /// On first naming, the keyboard config's 0x20 field requires at most 10 UTF-16 code units.
 pub(crate) const KEYBOARD_TEXT_LIMIT: usize = 10;
@@ -337,6 +379,9 @@ pub(crate) const KEYBOARD_TEXT_LIMIT: usize = 10;
 fn is_software_keyboard(applet: u32) -> bool {
     applet == 0x201 || applet == 0x401
 }
+
+/// the Photo Selector library applet: the title opens the photo album with it
+const PHOTO_SELECTOR: u32 = 0x404;
 
 /// a word of the software keyboard's config (`applets/swkbd.h:122-168`, 0x400 bytes)
 fn config_word(config: &[u8], offset: usize) -> u32 {
@@ -554,6 +599,7 @@ pub struct Kernel {
     /// land here
     pub romfs: Option<RomFs>,
     pub archive_root: Option<std::path::PathBuf>,
+    photo_album_requested: bool,
     /// the archives `fs:USER 0x080C` opened, by the 64-bit value handed back
     archives: BTreeMap<u64, Archive>,
     /// the low half of the next archive value: enough to tell two opens of one id apart
@@ -697,6 +743,11 @@ pub struct Kernel {
     pub gsp: Gsp,
     /// the colour converter the video player drives, once it initialises the service
     pub y2r: crate::y2r::Y2r,
+    /// the `cam:u` event handles that are signalled each frame (vsync and received frame).
+    /// The buffer error event is not here: a buffer error is never raised, and signalling
+    /// it would send a title down its error path. A closed handle is removed, because the
+    /// kernel hands the same number out again.
+    camera_events: Vec<u32>,
     /// the GPU itself: the GX command ring drains into it, and a frame's picture comes out
     pub gpu: crate::gpu::Gpu,
     /// frame interrupts handed out
@@ -755,6 +806,7 @@ impl Default for Kernel {
             waits_1: 0,
             romfs: None,
             archive_root: None,
+            photo_album_requested: false,
             archives: BTreeMap::new(),
             next_archive: 1,
             apt: Apt::default(),
@@ -849,6 +901,7 @@ impl Default for Kernel {
             sound_watch_checked: false,
             gsp: Gsp::default(),
             y2r: crate::y2r::Y2r::default(),
+            camera_events: Vec::new(),
             gpu: crate::gpu::Gpu::new(),
             frames: 0,
             display_ticks: FRAME_TICKS,
@@ -986,6 +1039,13 @@ impl Kernel {
             .as_ref()
     }
 
+    /// whether a wait can name this handle: the two special kernel handles the process
+    /// may duplicate, or an object still owned by this process. A handle closed by another
+    /// thread is not owned, and the console's wait svcs answer it with INVALID_HANDLE.
+    fn has_handle(&self, handle: u32) -> bool {
+        self.get(handle).is_some() || matches!(handle, 0xFFFF_0000 | 0xFFFF_8000)
+    }
+
     /// a short name for one handle's object, for the thread dump: "asleep on handle 0x104"
     /// says nothing unless the dump also says what that handle is
     pub fn label(&self, handle: u32) -> String {
@@ -1015,7 +1075,8 @@ impl Kernel {
     /// Whether a wait is satisfied now, and by what. An empty handle list is a sleep: only
     /// its deadline can end it. A wait on a handle this kernel never made — a zero slot in
     /// a guest array, or a service that never notifies us — simply never becomes ready, so
-    /// the thread parks instead of spinning.
+    /// the thread parks instead of spinning. The wait svcs reject those handles before they
+    /// get here; this guard keeps other callers (the scheduler's re-check) from spinning.
     pub fn satisfied(&self, wait: &Wait, ticks: u64) -> Option<Ready> {
         // An address wait is decided by the signal only: the word's own value is the
         // guest's business, and it re-reads it after waking.
@@ -1115,8 +1176,10 @@ impl Kernel {
                 }
                 (0, indices.first().copied().unwrap_or(0) as u32, deferred)
             }
-            // the kernel's "wait timed out" code: the caller asked for a deadline, and it came
-            Ready::Timeout => (0x0940_0000, 0, deferred),
+            // 0x09401BFE is the console's "wait timed out" result. Titles test its low bits
+            // to tell a timeout from a real wakeup (for example the AR mode's worker stop
+            // poll), so the placeholder 0x09400000 made them take the wrong branch.
+            Ready::Timeout => (0x0940_1BFE, 0, deferred),
         }
     }
 
@@ -1355,6 +1418,16 @@ impl Kernel {
                         }
                     }
                 }
+                // cam:u hands out events for vsync and received frames. No camera picture
+                // exists here, but an event that never arrives would leave AR mode waiting
+                // forever, so both are signalled once a frame. The buffer error event is
+                // deliberately not signalled: it would look like a failed capture.
+                for index in 0..self.camera_events.len() {
+                    let handle = self.camera_events[index];
+                    if let Some(Object::Event { signaled }) = self.get_mut(handle) {
+                        *signaled = true;
+                    }
+                }
                 if self.gsp.interrupt.is_some() {
                     // the screen takes a new picture at the refresh, not when the title hands it
                     // over: read the frame buffer table before the vblank goes out, so a title that
@@ -1500,6 +1573,9 @@ impl Kernel {
         match self.objects.get_mut(index) {
             Some(slot @ Some(_)) => {
                 self.block_contents.remove(&handle);
+                // camera events are signalled by handle each frame; a closed handle can be
+                // handed out again for any object, and must not be signalled on its behalf
+                self.camera_events.retain(|&event| event != handle);
                 *slot = None;
                 true
             }
@@ -2182,6 +2258,10 @@ impl Kernel {
         // The ROM's veneer leaves the handle in r0 and the 64-bit timeout in r2:r3 (the
         // r0/r2/r3 order is the binary's, not 3dbrew's).
         let handle = ctx.r[0];
+        if !self.has_handle(handle) {
+            ctx.r[0] = INVALID_HANDLE;
+            return;
+        }
         let timeout = (ctx.r[3] as u64) << 32 | ctx.r[2] as u64;
         let wait = Wait {
             handles: vec![handle],
@@ -2239,6 +2319,10 @@ impl Kernel {
             until: deadline(self.ticks, timeout),
             address: None,
         };
+        if wait.handles.iter().any(|&handle| !self.has_handle(handle)) {
+            ctx.r[0] = INVALID_HANDLE;
+            return;
+        }
         if std::env::var_os("MIRAI_WAITN").is_some() {
             // a thread that polls with a zero timeout shows up here as one stream of calls
             self.waits_n += 1;
@@ -2536,9 +2620,10 @@ impl Kernel {
             || in_window
         {
             eprintln!(
-                "ipc: f{} {name} cmd={command:#06X} lr={:#010X} {}",
+                "ipc: f{} {name} cmd={command:#06X} lr={:#010X} thread={:#06X} {}",
                 self.frames,
                 ctx.r[14],
+                self.current_thread,
                 buffer.describe(memory)
             );
             let mut raw = String::new();
@@ -2600,6 +2685,8 @@ impl Kernel {
             ("fs:USER", 0x080D) => self.control_archive(&buffer, memory, ctx),
             ("fs:USER", 0x080E) => self.close_archive(&buffer, memory, ctx),
             ("fs:USER", 0x0817) => self.is_sdmc_detected(&buffer, memory, ctx),
+            ("fs:USER", 0x0818) => self.is_sdmc_writable(&buffer, memory),
+            ("fs:USER", 0x0849) => self.archive_resource(&buffer, memory),
             ("fs:USER", 0x080C) => self.open_archive(&buffer, memory, ctx),
             ("file:FILE", 0x0802) => self.file_read(&buffer, memory, ctx),
             ("file:FILE", 0x0803) => self.file_write(&buffer, memory, ctx),
@@ -2653,7 +2740,14 @@ impl Kernel {
             ("gsp::Gpu", 0x000E) => self.gsp_texture_copy(&buffer, memory),
             ("gsp::Gpu", 0x000F) => self.gsp_memory_fill(&buffer, memory),
             ("gsp::Gpu", 0x0013) => self.gsp_register_interrupt(&buffer, memory),
+            // ImportDisplayCaptureInfo: the scan-out the photo album captures and the save
+            // writes out. An empty reply left the caller with no addresses at all.
+            ("gsp::Gpu", 0x0018) => self.gsp_import_display_capture_info(&buffer, memory),
+            // SaveVramSysArea: nothing of the GPU state has to be tucked away for the
+            // system applet, so success is the whole answer.
+            ("gsp::Gpu", 0x0019) => buffer.reply(memory, 0x0019, &[]),
             ("y2r:u", _) => self.y2r_request(&buffer, memory, ctx),
+            ("cam:u", _) => self.camera_request(&buffer, memory),
             ("hid:USER", 0x000A) => self.hid_get_ipc_handles(&buffer, memory),
             ("dsp::DSP", 0x0001) => self.dsp_recv_data(&buffer, memory),
             ("dsp::DSP", 0x0002) => buffer.reply(memory, 0x0002, &[1]),
@@ -2748,6 +2842,21 @@ impl Kernel {
         eprintln!("fs:USER IsSdmcDetected -> 1");
         buffer.reply(memory, 0x0817, &[1]);
         ctx.r[0] = 0;
+    }
+    /// fs:USER IsSdmcWritable (0x0818): a u8 bool. The photo save asks this before it writes
+    /// and reports the card write-protected when it reads zero, so an empty reply stops the
+    /// save with "SDカードが書き込み禁止になっています。" even though the card is detected.
+    fn is_sdmc_writable(&mut self, buffer: &CommandBuffer, memory: &mut Memory) {
+        eprintln!("fs:USER IsSdmcWritable -> 1");
+        buffer.reply(memory, 0x0818, &[1]);
+    }
+    /// fs:USER GetArchiveResource (0x0849): sector size, cluster size, total clusters and
+    /// free clusters for the media the caller names. The photo save divides the free space
+    /// by the size of one photo to say how many fit and refuses to save when there is none,
+    /// so an empty reply leaves it reporting a full SD card. Mirror zakuro's figures: a
+    /// 512-byte sector, 16 KiB clusters, 8 GiB total and 8 GiB free.
+    fn archive_resource(&mut self, buffer: &CommandBuffer, memory: &mut Memory) {
+        buffer.reply(memory, 0x0849, &[0x200, 0x4000, 0x8_0000, 0x8_0000]);
     }
     /// fs:USER OpenFile (0x080201C2): transaction, archive u64, path type, path size, flags,
     /// attributes, then the path. OPEN_CREATE also permits a missing file.
@@ -4442,7 +4551,12 @@ impl Kernel {
         // event signal (`applet_manager.cpp:421-436`): the title's notification handler
         // receives the parameter and only then finishes its startup. Queue it here, so the
         // first APT:ReceiveParameter the title issues gets an answer instead of "no data".
-        self.apt.parameter = Some((0, SIGNAL_WAKEUP, Vec::new()));
+        self.apt.parameter = Some(Parameter {
+            sender: 0,
+            signal: SIGNAL_WAKEUP,
+            data: Vec::new(),
+            object: None,
+        });
         // The applet manager resumes the title as it finishes initialising: that resume is the
         // first notification a booting title receives, and the title's client library holds the
         // applet lock until it arrives (0x137DC4 releases it). A host that hands out the event
@@ -4480,7 +4594,48 @@ impl Kernel {
                 self.apt.parameter.is_some(),
             );
         }
-        let Some((sender, signal, data)) = self.apt.parameter.clone() else {
+        let wanted = if address == 0 {
+            0
+        } else {
+            buffer.get(memory, 2).min(capacity) as usize
+        };
+        let Some(parameter) = self.apt.parameter.clone() else {
+            // While the keyboard is open the title's ReceiveParameter is waiting for the
+            // applet's result: the console's APT does not answer "no data" here. Hold the
+            // thread until the keyboard closes and then hand it the parameter.
+            if consume && self.apt.keyboard.is_some() && self.apt.pending_receive.is_none() {
+                let wake = match self.apt.receive_event {
+                    Some(handle) => handle,
+                    None => {
+                        let handle = self.create(Object::Event { signaled: false });
+                        self.apt.receive_event = Some(handle);
+                        handle
+                    }
+                };
+                if std::env::var_os("MIRAI_APT_TRACE").is_some() {
+                    eprintln!(
+                        "apt: receive waits for the keyboard, thread {:#06X}",
+                        self.current_thread
+                    );
+                }
+                self.apt.pending_receive = Some(PendingReceive {
+                    base: buffer.base,
+                    pc: buffer.pc,
+                    command,
+                    address,
+                    wanted,
+                });
+                self.blocked = Some((
+                    self.current_thread,
+                    Wait {
+                        handles: vec![wake],
+                        all: false,
+                        until: None,
+                        address: None,
+                    },
+                ));
+                return;
+            }
             buffer.fail(memory, command, APT_NO_PARAMETER);
             return;
         };
@@ -4490,19 +4645,35 @@ impl Kernel {
         // The receiver specifies the result address in TLS static buffer 0. Keyboard text is in
         // the shared block, but the game also needs to read the confirm button, text offset and
         // length from here before it accepts the name.
-        let wanted = if address == 0 {
-            0
-        } else {
-            buffer.get(memory, 2).min(capacity) as usize
-        };
-        let length = data.len().min(wanted);
+        self.apt_deliver(buffer, memory, command, &parameter, address, wanted);
+    }
+
+    /// Writes one parameter into the reply of a title's Receive/Glance, moving the parameter's
+    /// object to the caller and placing the static buffer behind it (`apt.cpp:511-535`).
+    fn apt_deliver(
+        &mut self,
+        buffer: &CommandBuffer,
+        memory: &mut Memory,
+        command: u16,
+        parameter: &Parameter,
+        address: u32,
+        wanted: usize,
+    ) {
+        let length = parameter.data.len().min(wanted);
         if length > 0 {
-            memory.write(buffer.pc, address, &data[..length]);
+            memory.write(buffer.pc, address, &parameter.data[..length]);
         }
-        buffer.reply(memory, command, &[sender, signal, length as u32]);
+        // A reply that carries an object hands the caller its own handle for it, as the IPC
+        // translation of the console does for every reply's moved handles.
+        let object = parameter.object.clone().map(|object| self.create(object));
+        buffer.reply(
+            memory,
+            command,
+            &[parameter.sender, parameter.signal, length as u32],
+        );
         buffer.set(memory, 0, CommandBuffer::header(command, 4, 4));
-        buffer.set(memory, 5, 0x0200_0000); // one move handle; keyboard results carry no object
-        buffer.set(memory, 6, 0);
+        buffer.set(memory, 5, 0x0200_0000); // one move handle
+        buffer.set(memory, 6, object.unwrap_or(0));
         buffer.set(memory, 7, ((length as u32) << 14) | 2);
         buffer.set(memory, 8, address);
     }
@@ -4552,8 +4723,10 @@ impl Kernel {
         let destination = buffer.get(memory, 2);
         let signal = buffer.get(memory, 3);
         let size = buffer.get(memory, 4) as usize;
-        let object = buffer.get(memory, 5);
-        let address = buffer.get(memory, 7);
+        let object = buffer.get(memory, 6);
+        // the translate section is the handle descriptor and handle, then the static buffer
+        // pair: the descriptor (size and handle flag), then the address.
+        let (_, address) = buffer.static_buffer(memory);
         // the software keyboard's parameter is 0x400 bytes; anything larger is a parameter
         // this host is not modelling, and reading it would only cost a copy
         let mut payload = vec![0u8; size.min(0x1000)];
@@ -4567,19 +4740,46 @@ impl Kernel {
                 &payload[..payload.len().min(0x20)]
             );
         }
+        let photo_parameter =
+            (destination == PHOTO_SELECTOR && signal == SIGNAL_REQUEST).then(|| payload.clone());
+        let capture_size = capture_block_size(&payload);
         self.apt.message = Some(Message { payload, object });
-        // The applet answers the way `CloseLibraryApplet` (`applet_manager.cpp:722-754`) does:
-        // it puts its result in the parameter queue with `WakeupByExit` and signals the
-        // *parameter* event, not the notification one. A title that receives a Request from its
-        // own side, or that starts the keyboard with one, then reads the result with
-        // `ReceiveParameter` and goes on.
+        // The software keyboard answers the title's Request before it is started: a Response
+        // carrying an empty buffer and a capture shared block sized from the request's first
+        // word (`swkbd.cpp:22-45`). The title maps that block and sends its capture info before
+        // it starts the keyboard. A host answering with the closing parameter instead leaves
+        // the title's applet state machine half-way on the next keyboard.
         if is_software_keyboard(destination) && signal == SIGNAL_REQUEST {
             self.apt.notification = 0;
-            self.apt.parameter = Some((
-                destination,
-                SIGNAL_WAKEUP_BY_EXIT,
-                vec![0u8; KEYBOARD_CONFIG],
-            ));
+            self.apt.parameter = Some(Parameter {
+                sender: destination,
+                signal: SIGNAL_RESPONSE,
+                data: Vec::new(),
+                object: Some(Object::MemoryBlock {
+                    size: capture_size,
+                    mapped: None,
+                }),
+            });
+            if let Some(resume) = self.apt.resume {
+                if let Some(Object::Event { signaled }) = self.get_mut(resume) {
+                    *signaled = true;
+                }
+            }
+        }
+        if let Some(parameter) = photo_parameter {
+            // The Photo Selector is a library applet this host does not draw. The title hands it
+            // the request, then waits for a parameter back before it takes the capture buffer
+            // and calls `StartLibraryApplet`; a host that never answers leaves the title on a
+            // blank screen. Answer the way `CloseLibraryApplet` reports a finished applet: the
+            // parameter goes into the queue with `WakeupByExit` and the resume event wakes the
+            // waiting thread. The applet stays registered until it is actually started.
+            self.apt.notification = 0;
+            self.apt.parameter = Some(Parameter {
+                sender: destination,
+                signal: SIGNAL_WAKEUP_BY_EXIT,
+                data: parameter,
+                object: None,
+            });
             if let Some(resume) = self.apt.resume {
                 if let Some(Object::Event { signaled }) = self.get_mut(resume) {
                     *signaled = true;
@@ -4587,6 +4787,21 @@ impl Kernel {
             }
         }
         buffer.reply(memory, command, &[0]);
+    }
+
+    fn request_photo_album(&mut self) {
+        self.photo_album_requested = true;
+    }
+
+    pub fn take_photo_album(&mut self) -> Option<std::path::PathBuf> {
+        if !std::mem::take(&mut self.photo_album_requested) {
+            return None;
+        }
+        self.archive_root.clone()
+    }
+
+    pub fn export_photos(root: &std::path::Path) -> std::io::Result<std::path::PathBuf> {
+        archive::export_photos(root)
     }
 
     /// APT:StartLibraryApplet (0x001E0080): applet id, buffer size, the object, then the
@@ -4599,20 +4814,21 @@ impl Kernel {
         // applet id, buffer size, the object handle, then the static buffer the applet starts on
         let size = buffer.get(memory, 2) as usize;
         let (_, address) = buffer.static_buffer(memory);
-        let object = buffer.get(memory, 3);
+        // handle descriptors come before their handles: w3 is this request's one-handle
+        // descriptor, w4 is the handle of the memory block the keyboard writes into
+        let object = buffer.get(memory, 4);
         // the memory block the applet types into, read before the reply: answering wipes the
         // words the request left there
-        let block = [object, buffer.get(memory, 4)]
-            .into_iter()
-            .find(|handle| matches!(self.get(*handle), Some(Object::MemoryBlock { .. })));
+        let block = Some(object)
+            .filter(|handle| matches!(self.get(*handle), Some(Object::MemoryBlock { .. })));
         if std::env::var_os("MIRAI_APT_TRACE").is_some() {
             let words: Vec<String> = (1..=8)
                 .map(|i| format!("{:#010X}", buffer.get(memory, i)))
                 .collect();
             eprintln!(
                 "apt: start applet words={words:?} size={size:#X} at {address:#010X} block={block:#?} labels=[{}|{}]",
-                self.label(object),
-                self.label(buffer.get(memory, 4))
+                self.label(buffer.get(memory, 3)),
+                self.label(object)
             );
         }
         buffer.reply(memory, 0x001E, &[0]);
@@ -4641,7 +4857,12 @@ impl Kernel {
             if std::env::var_os("MIRAI_APT_TRACE").is_some() {
                 eprintln!("apt: applet {applet:#06X} closed at once with its own parameter back");
             }
-            self.applet_exited(applet, config);
+            if applet == PHOTO_SELECTOR {
+                // the photo album: this host draws no applet browser, it hands the pictures to
+                // the album export instead
+                self.request_photo_album();
+            }
+            self.applet_exited(memory, applet, config);
             return;
         }
         // the memory block the applet types into: the console's applet gets it as a handle and
@@ -4707,7 +4928,7 @@ impl Kernel {
                 set_config_word(&mut config, 0x138, 0);
             }
         }
-        self.applet_exited(applet, config);
+        self.applet_exited(memory, applet, config);
     }
 
     /// The software keyboard is done: put the text where the title asked for it, then hand the
@@ -4770,7 +4991,7 @@ impl Kernel {
                 keyboard.text.chars().count()
             );
         }
-        self.applet_exited(0x0401, config);
+        self.applet_exited(memory, 0x0401, config);
         true
     }
 
@@ -4820,11 +5041,42 @@ impl Kernel {
 
     /// The applet has finished: its parameter goes into the queue and the parameter event says
     /// there is one to take
-    fn applet_exited(&mut self, applet: u32, config: Vec<u8>) {
+    fn applet_exited(&mut self, memory: &mut Memory, applet: u32, config: Vec<u8>) {
         // the slot a library applet held goes free when the applet closes, and a title that
         // finds it still registered waits for a program that will never run (`applet_manager.cpp:1780`)
         self.apt.prepared.remove(&applet);
-        self.apt.parameter = Some((applet, SIGNAL_WAKEUP_BY_EXIT, config));
+        let parameter = Parameter {
+            sender: applet,
+            signal: SIGNAL_WAKEUP_BY_EXIT,
+            data: config,
+            object: None,
+        };
+        // A ReceiveParameter that is still waiting for this applet's result takes it directly;
+        // the title is not also woken to glance at a queue that would then be empty.
+        if let Some(pending) = self.apt.pending_receive.take() {
+            let buffer = CommandBuffer {
+                base: pending.base,
+                pc: pending.pc,
+            };
+            self.apt_deliver(
+                &buffer,
+                memory,
+                pending.command,
+                &parameter,
+                pending.address,
+                pending.wanted,
+            );
+            if std::env::var_os("MIRAI_APT_TRACE").is_some() {
+                eprintln!("apt: applet {applet:#06X} result handed to the waiting receive");
+            }
+            if let Some(wake) = self.apt.receive_event {
+                if let Some(Object::Event { signaled }) = self.get_mut(wake) {
+                    *signaled = true;
+                }
+            }
+            return;
+        }
+        self.apt.parameter = Some(parameter);
         if let Some(resume) = self.apt.resume {
             if let Some(Object::Event { signaled }) = self.get_mut(resume) {
                 *signaled = true;
@@ -4911,6 +5163,15 @@ impl Kernel {
         buffer.set(memory, 2, 0); // client thread index: the host serves one client
         buffer.set(memory, 3, 0x0200_0000);
         buffer.set(memory, 4, block);
+    }
+
+    /// gsp::Gpu 0x0018 ImportDisplayCaptureInfo: what each LCD controller is scanning out
+    /// right now, left then right address, format and stride per screen, as eight words.
+    /// The photo save captures a frame through this; an empty reply leaves the caller with
+    /// no source addresses, and the display transfer it builds from them reads nothing.
+    fn gsp_import_display_capture_info(&mut self, buffer: &CommandBuffer, memory: &mut Memory) {
+        let info = self.gpu.display_capture_info();
+        buffer.reply(memory, 0x0018, &info);
     }
 
     /// gsp::Gpu 0x0001/0x0002: register writes, the second one masked (the new value's set
@@ -5169,6 +5430,159 @@ impl Kernel {
     /// block itself at an address of its choosing (the boot's first frame needs HID up), so
     /// the block has to be a real `MemoryBlock` this kernel can map, and the handles have to
     /// sit in the translate section where the client's decoder reads them
+    /// cam:u, the stereo camera AR mode opens. There is no picture to deliver here, but the
+    /// events the client waits on must arrive: an empty successful reply leaves it with
+    /// handle 0, and it then waits on that forever. Every handle request gets a real event
+    /// that `frame` signals once a frame; the other commands answer in the shape libctru
+    /// reads so the mode can reach its screen and be left again.
+    fn camera_request(&mut self, buffer: &CommandBuffer, memory: &mut Memory) {
+        let command = buffer.command(memory);
+        if std::env::var_os("MIRAI_CAMERA").is_some() {
+            let mut raw = String::new();
+            for index in 1..=6 {
+                raw.push_str(&format!("{:08X} ", buffer.get(memory, index)));
+            }
+            eprintln!("cam: {command:#06X} at frame {} [{raw}]", self.frames);
+        }
+        match command {
+            // Activate(0) turns the cameras off. The capture thread is parked on one of the
+            // vsync/receive events when the title leaves AR mode and closes their handles
+            // right after this call; waking the pending events here lets it run its stop
+            // path instead of staying parked on events nobody will signal again.
+            0x0013 => {
+                if buffer.get(memory, 1) == 0 {
+                    self.signal_camera_events();
+                }
+                buffer.reply(memory, command, &[]);
+            }
+            // DriverInitialize / DriverFinalize start and end a camera session. A finalize
+            // drops the events it still tracks: their handles are free to be reused.
+            0x0039 => {
+                self.camera_events.clear();
+                buffer.reply(memory, command, &[]);
+            }
+            0x003A => {
+                self.camera_events.clear();
+                buffer.reply(memory, command, &[]);
+            }
+            // GetVsyncInterruptEvent / SetReceiving: each hands the client an event that
+            // is signalled once a frame (the camera ticking and a frame having landed).
+            0x0005 | 0x0007 => {
+                let event = self.create(Object::Event { signaled: false });
+                self.camera_events.push(event);
+                buffer.reply_with_handle(memory, command, event);
+            }
+            // GetBufferErrorInterruptEvent: the handle is real, but it is never signalled.
+            // The camera never reports a buffer error, and signalling this event would make
+            // a title take its error path every frame.
+            0x0006 => {
+                let event = self.create(Object::Event { signaled: false });
+                buffer.reply_with_handle(memory, command, event);
+            }
+            // GetMaxBytes: the largest transfer, in bytes, that divides a frame of the
+            // given size and fits in one camera transfer (2560 bytes, steps of 256).
+            0x000D => {
+                let width = buffer.get(memory, 1);
+                let height = buffer.get(memory, 2);
+                match Self::camera_max_bytes(width, height) {
+                    Some(bytes) => buffer.reply(memory, command, &[bytes]),
+                    None => buffer.fail(memory, command, 0xE0E0_1BFD),
+                }
+            }
+            // GetMaxLines: the largest number of lines a transfer can cover for the size.
+            0x000A => {
+                let width = buffer.get(memory, 1);
+                let height = buffer.get(memory, 2);
+                match Self::camera_max_lines(width, height) {
+                    Some(lines) => buffer.reply(memory, command, &[lines]),
+                    None => buffer.fail(memory, command, 0xE0E0_1BFD),
+                }
+            }
+            // IsFinishedReceiving: the frame is taken as soon as it was asked for.
+            0x0008 => buffer.reply(memory, command, &[1]),
+            // IsBusy: never busy; IsTrimming: trimming is off; the getters that follow are
+            // the zero values of the state the setters set.
+            0x0003 | 0x000F => buffer.reply(memory, command, &[0]),
+            0x0011 => buffer.reply(memory, command, &[0; 5]),
+            // GetStereoCameraCalibrationData: a console's real stereo calibration. A title
+            // that gets invalid data here divides by zero and spins in a float modulo loop.
+            0x002B => buffer.reply(memory, command, &Self::stereo_calibration()),
+            // The remaining setters and actions (SetReceiving's parameters, start/stop,
+            // trimming, activation, brightness and vsync synchronisation) have nothing to
+            // do without a camera, and success is all the client checks.
+            _ => buffer.reply(memory, command, &[]),
+        }
+    }
+
+    fn signal_camera_events(&mut self) {
+        for index in 0..self.camera_events.len() {
+            let handle = self.camera_events[index];
+            if let Some(Object::Event { signaled }) = self.get_mut(handle) {
+                *signaled = true;
+            }
+        }
+    }
+
+    /// The largest transfer, in bytes, for a frame of the given size: a multiple of 256
+    /// that divides the frame and is at most 2560, the camera's limit. `None` when the
+    /// frame size is not a whole number of 256-byte units.
+    fn camera_max_bytes(width: u32, height: u32) -> Option<u32> {
+        const UNIT: u32 = 256;
+        const MOST: u32 = 2560;
+        let frame = width.checked_mul(height)?.checked_mul(2)?;
+        if width == 0 || height == 0 || !frame.is_multiple_of(UNIT) {
+            return None;
+        }
+        let mut bytes = MOST;
+        while !frame.is_multiple_of(bytes) {
+            bytes -= UNIT;
+        }
+        Some(bytes)
+    }
+
+    /// The largest number of lines a transfer can cover: at most 2560 bytes of rows,
+    /// dividing the height, and a whole number of 256-byte units.
+    fn camera_max_lines(width: u32, height: u32) -> Option<u32> {
+        const UNIT: u32 = 256;
+        const MOST: u32 = 2560;
+        let frame = width.checked_mul(height)?.checked_mul(2)?;
+        if width == 0 || height == 0 || !frame.is_multiple_of(UNIT) {
+            return None;
+        }
+        let mut lines = (MOST / width).min(height);
+        while lines > 0
+            && (!height.is_multiple_of(lines) || !(lines * width * 2).is_multiple_of(UNIT))
+        {
+            lines -= 1;
+        }
+        (lines > 0).then_some(lines)
+    }
+
+    /// A console's stereo camera calibration, from Azahar's and Zakuro's camera service:
+    /// the angle and distance between the two outer cameras. Invalid data (all zeroes)
+    /// leaves AR mode spinning in a float modulo loop instead of drawing.
+    fn stereo_calibration() -> [u32; 16] {
+        let float = |value: f32| value.to_bits();
+        [
+            0, // the XY rotation is not valid, and three reserved bytes
+            float(1.0),
+            float(0.0),
+            float(-35.0),
+            float(0.0),
+            float(0.0),
+            float(0.0),
+            float(64.0),
+            float(64.0),
+            float(250.0),
+            float(35.0),
+            640 | 480 << 16,
+            0,
+            0,
+            0,
+            0,
+        ]
+    }
+
     /// y2r:u, the colour converter the video player drives. It holds the picture's shape and
     /// the plane addresses, converts on StartConversion, and signals the transfer-end event
     /// the title waits on. Every command answers: a player refused here gives up before it
@@ -5407,7 +5821,8 @@ impl Kernel {
     }
 
     /// Write once per boundary, without adding samples or rewriting history the game has already
-    /// read.
+    /// read. When event timing collapses several pad transitions onto one sample point, keep each
+    /// distinct transition as its own entry so a short chord is not overwritten by its release.
     pub fn publish_hid(&mut self, memory: &mut Memory) {
         let Some(batch) = self.hid_pending.take() else {
             return;
@@ -5416,12 +5831,27 @@ impl Kernel {
         let mut touch = 0;
         for i in 0..=(batch.last - batch.first) / batch.period {
             let at = batch.first + i * batch.period;
+            let sample_ticks = if self.hid_tick_frames {
+                self.frames * FRAME_TICKS
+            } else {
+                at
+            };
+            let mut changed = false;
             while let Some(&(tick, mask)) = self.hid_pad_events.get(pad) {
                 if tick > at {
                     break;
                 }
-                self.hid_pad = mask;
                 pad += 1;
+                if mask == self.hid_pad {
+                    continue;
+                }
+                // A later transition would overwrite this one. The regular sample
+                // below publishes the final state along with touch and motion.
+                if changed {
+                    self.hid_write_pad(memory, sample_ticks);
+                }
+                self.hid_pad = mask;
+                changed = true;
             }
             while let Some(&(tick, point)) = self.hid_touch_events.get(touch) {
                 if tick > at {
@@ -5441,7 +5871,9 @@ impl Kernel {
     /// block's layout — `0x00` pad header, `0x28` eight 16-byte pad entries, `0xA8` touch
     /// header, `0xC8` eight 8-byte touch entries (`x`, `y`, `valid`).
     fn hid_update_at(&mut self, memory: &mut Memory, ticks: u64) {
-        let Some(base) = self.hid_address else { return };
+        if self.hid_address.is_none() {
+            return;
+        }
         // a scripted touch lands on the frame it names, so a headless run can press and let
         // go at moments a human would have picked by hand
         while self.hid_script_at < self.hid_script.len()
@@ -5462,6 +5894,50 @@ impl Kernel {
         } else {
             ticks
         };
+        // The room shutter is L+R or the camera icon in the top-left corner.
+        if self.hid_pad & 0x300 == 0x300 || matches!(self.hid_touch, Some((0..=43, 0..=22))) {
+            self.gpu.arm_photo_capture();
+        }
+        self.hid_write_pad(memory, ticks);
+        let base = self.hid_address.expect("the pad block was just checked");
+        // touch: the position while the screen is held, and the place it was let go of while
+        // it is not. A release is a sample of its own on the console, and the title reads it to
+        // decide which button a tap belonged to, so the last position has to outlive the press
+        if let Some((x, y)) = self.hid_touch {
+            self.hid_touch_last = (x, y);
+        }
+        let (x, y, valid) = match self.hid_touch {
+            Some((x, y)) => (x, y, 1),
+            None => (self.hid_touch_last.0, self.hid_touch_last.1, 0),
+        };
+        self.hid_touch_index = (self.hid_touch_index + 1) % 8;
+        let touch_entry = base + 0xC8 + self.hid_touch_index * 8;
+        memory.write_u32(0, base + 0xB8, self.hid_touch_index);
+        memory.write_u32(0, base + 0xC0, x as u32 | ((y as u32) << 16));
+        memory.write_u32(0, base + 0xC4, valid);
+        memory.write_u32(0, touch_entry, x as u32 | ((y as u32) << 16));
+        memory.write_u32(0, touch_entry + 4, valid);
+        if self.hid_touch_index == 0 {
+            let old = memory.read_u32(0, base + 0xA8) as u64
+                | ((memory.read_u32(0, base + 0xAC) as u64) << 32);
+            memory.write_u32(0, base + 0xB0, old as u32);
+            memory.write_u32(0, base + 0xB4, (old >> 32) as u32);
+            memory.write_u32(0, base + 0xA8, ticks as u32);
+            memory.write_u32(0, base + 0xAC, (ticks >> 32) as u32);
+        }
+        // the motion sensors' rings, when a gamepad reports them
+        if let Some((accel, gyro)) = self.hid_motion {
+            self.hid_accel_index = (self.hid_accel_index + 1) % 8;
+            self.hid_gyro_index = (self.hid_gyro_index + 1) % 32;
+            write_motion(memory, base + 0x108, ticks, self.hid_accel_index, accel);
+            write_motion(memory, base + 0x158, ticks, self.hid_gyro_index, gyro);
+        }
+    }
+
+    /// Append one pad sample to its history without touching the touch or motion rings. The
+    /// caller advances time for the frame's final sample through [`Self::hid_update_at`].
+    fn hid_write_pad(&mut self, memory: &mut Memory, ticks: u64) {
+        let Some(base) = self.hid_address else { return };
         // pad: the buttons the host holds down, as the console reports them. The entry has to
         // be written every frame, because an index that never moves is a state the title
         // never sees change. The touch does not belong here: Azahar masks the reported keys
@@ -5507,39 +5983,6 @@ impl Kernel {
             memory.write_u32(0, base + 12, (old >> 32) as u32);
             memory.write_u32(0, base, ticks as u32);
             memory.write_u32(0, base + 4, (ticks >> 32) as u32);
-        }
-        // touch: the position while the screen is held, and a zeroed entry while it is not
-        // touch: the position while the screen is held, and the place it was let go of while
-        // it is not. A release is a sample of its own on the console, and the title reads it to
-        // decide which button a tap belonged to, so the last position has to outlive the press
-        if let Some((x, y)) = self.hid_touch {
-            self.hid_touch_last = (x, y);
-        }
-        let (x, y, valid) = match self.hid_touch {
-            Some((x, y)) => (x, y, 1),
-            None => (self.hid_touch_last.0, self.hid_touch_last.1, 0),
-        };
-        self.hid_touch_index = (self.hid_touch_index + 1) % 8;
-        let touch_entry = base + 0xC8 + self.hid_touch_index * 8;
-        memory.write_u32(0, base + 0xB8, self.hid_touch_index);
-        memory.write_u32(0, base + 0xC0, x as u32 | ((y as u32) << 16));
-        memory.write_u32(0, base + 0xC4, valid);
-        memory.write_u32(0, touch_entry, x as u32 | ((y as u32) << 16));
-        memory.write_u32(0, touch_entry + 4, valid);
-        if self.hid_touch_index == 0 {
-            let old = memory.read_u32(0, base + 0xA8) as u64
-                | ((memory.read_u32(0, base + 0xAC) as u64) << 32);
-            memory.write_u32(0, base + 0xB0, old as u32);
-            memory.write_u32(0, base + 0xB4, (old >> 32) as u32);
-            memory.write_u32(0, base + 0xA8, ticks as u32);
-            memory.write_u32(0, base + 0xAC, (ticks >> 32) as u32);
-        }
-        // the motion sensors' rings, when a gamepad reports them
-        if let Some((accel, gyro)) = self.hid_motion {
-            self.hid_accel_index = (self.hid_accel_index + 1) % 8;
-            self.hid_gyro_index = (self.hid_gyro_index + 1) % 32;
-            write_motion(memory, base + 0x108, ticks, self.hid_accel_index, accel);
-            write_motion(memory, base + 0x158, ticks, self.hid_gyro_index, gyro);
         }
     }
 
@@ -6125,6 +6568,316 @@ mod tests {
     use super::*;
 
     #[test]
+    fn album_requests_use_the_active_archive_once() {
+        let mut kernel = Kernel::default();
+        kernel.request_photo_album();
+        assert_eq!(kernel.take_photo_album(), None);
+        kernel.archive_root = Some("test save".into());
+        assert_eq!(kernel.take_photo_album(), None);
+        kernel.request_photo_album();
+        assert_eq!(kernel.take_photo_album(), Some("test save".into()));
+        assert_eq!(kernel.take_photo_album(), None);
+    }
+
+    /// an APT:SendParameter request as the title lays it out: four normal words (sender,
+    /// destination, signal, size), the empty object handle, then the static buffer pair (its
+    /// descriptor and the address of the parameter behind it)
+    fn send_parameter(
+        kernel: &mut Kernel,
+        memory: &mut Memory,
+        buffer: &CommandBuffer,
+        destination: u32,
+        signal: u32,
+        parameter: &[u8],
+    ) {
+        let at = 0x0FF0_0800u32;
+        memory.write(0, at, parameter);
+        buffer.set(memory, 0, CommandBuffer::header(0x000C, 4, 4));
+        buffer.set(memory, 1, 0x0300);
+        buffer.set(memory, 2, destination);
+        buffer.set(memory, 3, signal);
+        buffer.set(memory, 4, parameter.len() as u32);
+        buffer.set(memory, 5, 0);
+        buffer.set(memory, 6, 0);
+        buffer.set(memory, 7, ((parameter.len() as u32) << 14) | 2);
+        buffer.set(memory, 8, at);
+        kernel.apt_send_parameter(buffer, memory);
+    }
+
+    /// APT:StartLibraryApplet as the title lays it out: four normal words (applet, buffer
+    /// size, object, an unused word), then the static buffer pair of the configuration
+    fn start_applet(
+        kernel: &mut Kernel,
+        memory: &mut Memory,
+        buffer: &CommandBuffer,
+        applet: u32,
+        config: &[u8],
+    ) {
+        let at = 0x0FF0_0C00u32;
+        memory.write(0, at, config);
+        buffer.set(memory, 0, CommandBuffer::header(0x001E, 4, 2));
+        buffer.set(memory, 1, applet);
+        buffer.set(memory, 2, config.len() as u32);
+        buffer.set(memory, 3, 0);
+        buffer.set(memory, 4, 0x0127);
+        buffer.set(memory, 5, ((config.len() as u32) << 14) | 2);
+        buffer.set(memory, 6, at);
+        kernel.apt_start_library_applet(buffer, memory);
+    }
+
+    /// The Photo Selector: the title hands the applet its request, then waits for a parameter
+    /// back before it takes the capture buffer and calls `StartLibraryApplet`. A host that
+    /// answers the request with nothing leaves the title waiting on a blank screen; answering
+    /// it the way a closed applet reports itself (`WakeupByExit`, resume event) brings the
+    /// title to the start call and back to its own screen, and the album export is asked for
+    /// when the applet starts.
+    #[test]
+    fn the_photo_selector_request_is_answered_and_opens_the_album() {
+        let (mut memory, buffer) = buffer_page();
+        let mut kernel = Kernel {
+            archive_root: Some("test save".into()),
+            ..Kernel::default()
+        };
+        let resume = kernel.create(Object::Event { signaled: false });
+        kernel.apt.resume = Some(resume);
+        kernel.apt.notify = Some(kernel.create(Object::Event { signaled: false }));
+
+        // PrepareToStartLibraryApplet(0x404); the title asks IsRegistered before it sends
+        buffer.set(&mut memory, 0, CommandBuffer::header(0x0018, 1, 0));
+        buffer.set(&mut memory, 1, PHOTO_SELECTOR);
+        kernel.apt_prepare_library_applet(&buffer, &mut memory);
+        assert_eq!(buffer.get(&mut memory, 1), 0);
+        buffer.set(&mut memory, 0, CommandBuffer::header(0x0009, 1, 0));
+        buffer.set(&mut memory, 1, PHOTO_SELECTOR);
+        kernel.apt_is_registered(&buffer, &mut memory);
+        assert_eq!(buffer.get(&mut memory, 2), 1, "the applet is loaded");
+
+        send_parameter(
+            &mut kernel,
+            &mut memory,
+            &buffer,
+            PHOTO_SELECTOR,
+            SIGNAL_REQUEST,
+            &[0x5A; 0x20],
+        );
+        assert_eq!(buffer.get(&mut memory, 1), 0, "the request was taken");
+        assert!(
+            signaled(&kernel, resume),
+            "the resume event wakes the thread waiting for the applet"
+        );
+        let Some(parameter) = kernel.apt.parameter.clone() else {
+            panic!("the title waits for a parameter the host never queues");
+        };
+        assert_eq!(
+            (parameter.sender, parameter.signal),
+            (PHOTO_SELECTOR, SIGNAL_WAKEUP_BY_EXIT)
+        );
+        assert_eq!(
+            parameter.data,
+            vec![0x5A; 0x20],
+            "the request comes back as the closing parameter"
+        );
+        assert!(parameter.object.is_none());
+        assert!(
+            kernel.apt.prepared.contains(&PHOTO_SELECTOR),
+            "the applet stays registered until it is started"
+        );
+        assert_eq!(
+            kernel.take_photo_album(),
+            None,
+            "the request alone does not open the album"
+        );
+
+        start_applet(
+            &mut kernel,
+            &mut memory,
+            &buffer,
+            PHOTO_SELECTOR,
+            &[0x33; 0x20],
+        );
+        assert_eq!(buffer.get(&mut memory, 1), 0);
+        assert_eq!(
+            kernel.take_photo_album(),
+            Some("test save".into()),
+            "starting the album applet asks for the export once"
+        );
+        assert_eq!(kernel.take_photo_album(), None);
+        let Some(parameter) = kernel.apt.parameter.clone() else {
+            panic!("the title is never told the applet closed");
+        };
+        assert_eq!(
+            (parameter.sender, parameter.signal),
+            (PHOTO_SELECTOR, SIGNAL_WAKEUP_BY_EXIT)
+        );
+        assert_eq!(
+            parameter.data,
+            vec![0x33; 0x20],
+            "the applet closed with its own buffer"
+        );
+        assert!(parameter.object.is_none());
+        assert!(
+            !kernel.apt.prepared.contains(&PHOTO_SELECTOR),
+            "the applet slot is free again"
+        );
+        assert!(signaled(&kernel, resume));
+    }
+
+    /// Only the Photo Selector gets that handshake: another library applet's request is kept
+    /// in the message queue, and starting it closes it without asking for the album.
+    #[test]
+    fn other_library_applets_keep_their_old_handling() {
+        let (mut memory, buffer) = buffer_page();
+        let mut kernel = Kernel {
+            archive_root: Some("test save".into()),
+            ..Kernel::default()
+        };
+        let resume = kernel.create(Object::Event { signaled: false });
+        kernel.apt.resume = Some(resume);
+        kernel.apt.notify = Some(kernel.create(Object::Event { signaled: false }));
+
+        const OTHER: u32 = 0x0406;
+        buffer.set(&mut memory, 0, CommandBuffer::header(0x0018, 1, 0));
+        buffer.set(&mut memory, 1, OTHER);
+        kernel.apt_prepare_library_applet(&buffer, &mut memory);
+        send_parameter(
+            &mut kernel,
+            &mut memory,
+            &buffer,
+            OTHER,
+            SIGNAL_REQUEST,
+            &[0x77; 0x20],
+        );
+        assert!(
+            !signaled(&kernel, resume),
+            "the request does not close another applet"
+        );
+        assert!(
+            kernel.apt.parameter.is_none(),
+            "nothing is queued for its request"
+        );
+        assert_eq!(
+            kernel.apt.message.as_ref().map(|m| m.payload.clone()),
+            Some(vec![0x77; 0x20])
+        );
+
+        start_applet(&mut kernel, &mut memory, &buffer, OTHER, &[]);
+        assert_eq!(
+            kernel.take_photo_album(),
+            None,
+            "starting it does not open the album"
+        );
+        assert!(
+            signaled(&kernel, resume),
+            "starting another applet still closes it at once"
+        );
+        let parameter = kernel
+            .apt
+            .parameter
+            .as_ref()
+            .expect("the title is told this applet closed");
+        assert_eq!(
+            (parameter.sender, parameter.signal),
+            (OTHER, SIGNAL_WAKEUP_BY_EXIT)
+        );
+        assert!(parameter.object.is_none());
+        assert!(!kernel.apt.prepared.contains(&OTHER));
+    }
+
+    /// The software keyboard answers the title's Request with a Response holding a capture
+    /// shared block, not with the closing parameter (`swkbd.cpp:22-45`). The title then maps
+    /// that block, sends its capture info and starts the keyboard with the text block.
+    #[test]
+    fn the_keyboard_request_is_answered_with_a_capture_block_response() {
+        let (mut memory, buffer) = buffer_page();
+        let mut kernel = Kernel::default();
+        let resume = kernel.create(Object::Event { signaled: false });
+        kernel.apt.resume = Some(resume);
+
+        let mut request = vec![0u8; 0x20];
+        request[..4].copy_from_slice(&0x000E_7000u32.to_le_bytes());
+        send_parameter(
+            &mut kernel,
+            &mut memory,
+            &buffer,
+            0x0401,
+            SIGNAL_REQUEST,
+            &request,
+        );
+        assert_eq!(buffer.get(&mut memory, 1), 0);
+        assert!(signaled(&kernel, resume));
+        let Some(parameter) = kernel.apt.parameter.clone() else {
+            panic!("the keyboard request got no answer queued");
+        };
+        assert_eq!(
+            (parameter.sender, parameter.signal),
+            (0x0401, SIGNAL_RESPONSE),
+            "an applet answers its request with a Response"
+        );
+        assert!(parameter.data.is_empty(), "a Response has no bytes yet");
+        assert!(matches!(
+            parameter.object,
+            Some(Object::MemoryBlock {
+                size: 0x000E_7000,
+                mapped: None
+            })
+        ));
+        assert!(
+            kernel.keyboard_text().is_none(),
+            "only StartLibraryApplet opens the keyboard"
+        );
+
+        // The title's GlanceParameter reads the Response and gets a handle for the block.
+        let tls = 0x0800_0000u32;
+        memory.map("tls", tls, vec![0; PAGE_SIZE], true);
+        memory.write_u32(0, tls + 0x180, 0x1000u32 << 14);
+        let at = 0x0FF0_0400u32;
+        memory.write_u32(0, tls + 0x184, at);
+        buffer.set(&mut memory, 0, CommandBuffer::header(0x000E, 2, 0));
+        buffer.set(&mut memory, 1, 0x0300);
+        buffer.set(&mut memory, 2, 0x1000);
+        kernel.apt_parameter(&buffer, &mut memory, tls, false);
+        assert_eq!(buffer.get(&mut memory, 1), 0);
+        assert_eq!(buffer.get(&mut memory, 2), 0x0401);
+        assert_eq!(buffer.get(&mut memory, 3), SIGNAL_RESPONSE);
+        assert_eq!(buffer.get(&mut memory, 4), 0);
+        assert_eq!(buffer.get(&mut memory, 5), 0x0200_0000);
+        let glanced = buffer.get(&mut memory, 6);
+        assert!(matches!(
+            kernel.get(glanced),
+            Some(Object::MemoryBlock {
+                size: 0x000E_7000,
+                mapped: None
+            })
+        ));
+        assert_eq!(buffer.get(&mut memory, 7), 2);
+        assert_eq!(buffer.get(&mut memory, 8), at);
+        assert!(
+            kernel.apt.parameter.is_some(),
+            "GlanceParameter leaves the parameter in the queue"
+        );
+
+        // ReceiveParameter takes it and moves another handle to the title.
+        buffer.set(&mut memory, 0, CommandBuffer::header(0x000D, 2, 0));
+        kernel.apt_parameter(&buffer, &mut memory, tls, true);
+        assert_eq!(buffer.get(&mut memory, 1), 0);
+        assert_eq!(buffer.get(&mut memory, 2), 0x0401);
+        assert_eq!(buffer.get(&mut memory, 3), SIGNAL_RESPONSE);
+        let received = buffer.get(&mut memory, 6);
+        assert_ne!(received, glanced, "each reply moves its own handle");
+        assert!(matches!(
+            kernel.get(received),
+            Some(Object::MemoryBlock {
+                size: 0x000E_7000,
+                mapped: None
+            })
+        ));
+        assert!(
+            kernel.apt.parameter.is_none(),
+            "ReceiveParameter consumes it"
+        );
+    }
+
+    #[test]
     fn thread_tls_is_private_and_cleared_on_reuse() {
         use crate::layout::{TLS_AREA_VADDR as base, TLS_ENTRY_SIZE, TLS_SLOTS};
         let mut kernel = Kernel::default();
@@ -6337,6 +7090,35 @@ mod tests {
         assert!(
             !signaled(&kernel, other),
             "waitAll consumes every handle it waited on"
+        );
+    }
+
+    /// A wait whose deadline passes must answer with the console's timeout code. The AR mode
+    /// polls a worker thread's exit with a zero timeout and tests result bits 0..9; an
+    /// arbitrary code makes it take the "already exited" branch and leave the worker asleep.
+    #[test]
+    fn a_timed_out_wait_returns_the_console_timeout_code() {
+        let mut kernel = Kernel::default();
+        let event = kernel.create(Object::Event { signaled: false });
+        let wait = Wait {
+            handles: vec![event],
+            all: true,
+            until: Some(50),
+            address: None,
+        };
+        assert!(kernel.satisfied(&wait, 49).is_none());
+        let ready = kernel
+            .satisfied(&wait, 50)
+            .expect("the deadline has passed");
+        assert_eq!(ready, Ready::Timeout);
+
+        let taken = kernel.take(&wait, ready);
+        assert_eq!(taken.0, 0x0940_1BFE);
+        assert_eq!(taken.1, 0);
+        assert!(taken.2.is_empty());
+        assert!(
+            !signaled(&kernel, event),
+            "a timeout leaves the event alone"
         );
     }
 
@@ -6584,6 +7366,162 @@ mod tests {
         );
     }
 
+    /// A 120 Hz frame can publish one HID sample. A chord and its release seen between two
+    /// frames then land on that sample together; every distinct transition still needs its
+    /// own entry so the title's three-entry lookback sees both buttons held and then released.
+    #[test]
+    fn a_chord_collapsed_into_one_sample_stays_in_the_three_entry_lookback() {
+        const BASE: u32 = 0x1000_2000;
+        const FACE: u32 = 1; // A
+        const DPAD: u32 = 1 << 5; // left
+        const CHORD: u32 = FACE | DPAD;
+        let period = 268_111_856 / 234;
+        let word = |memory: &Memory, address: u32| {
+            u32::from_le_bytes(memory.peek(address, 4).try_into().unwrap())
+        };
+        let run = |events: &[u32]| {
+            let mut memory = Memory::new();
+            memory.map("hid block", BASE, vec![0; HID_BLOCK_SIZE as usize], true);
+            let mut kernel = Kernel {
+                hid_address: Some(BASE),
+                hid_hz: 234,
+                hid_script: Vec::new(),
+                hid_pad_script: Vec::new(),
+                ..Kernel::default()
+            };
+            // One ordinary sample establishes the pre-chord state.
+            kernel.hid_pending = Some(HidBatch {
+                first: period,
+                last: period,
+                period,
+            });
+            kernel.publish_hid(&mut memory);
+            // A single-sample batch, with every chord edge collapsed onto its sample tick.
+            let tick = 2 * period;
+            kernel.set_pad_events(&events.iter().map(|&mask| (tick, mask)).collect::<Vec<_>>());
+            kernel.hid_pending = Some(HidBatch {
+                first: tick,
+                last: tick,
+                period,
+            });
+            kernel.publish_hid(&mut memory);
+            let mut recent = Vec::with_capacity(3);
+            for back in 0..3 {
+                let index = (kernel.hid_pad_index as usize + 8 - back) % 8;
+                recent.push(word(&memory, BASE + 0x28 + index as u32 * 16));
+            }
+            (recent, word(&memory, BASE + 0x1C), kernel.hid_pad_index)
+        };
+
+        for (name, key, chord, events) in [
+            ("release D-pad first", FACE, true, &[CHORD, FACE, 0][..]),
+            (
+                "release face button first",
+                DPAD,
+                true,
+                &[CHORD, DPAD, 0][..],
+            ),
+            ("single key", FACE, false, &[FACE, 0][..]),
+        ] {
+            let (recent, current, index) = run(events);
+            assert_eq!(current, 0, "{name}: the final state is released");
+            assert_eq!(recent[0], 0, "{name}: the newest entry is the release");
+            assert!(
+                recent.contains(&key),
+                "{name}: the three-entry lookback keeps the key state in {recent:x?}"
+            );
+            if chord {
+                assert!(
+                    recent.contains(&CHORD),
+                    "{name}: the three-entry lookback keeps both keys in {recent:x?}"
+                );
+            }
+            assert_eq!(
+                recent.windows(2).filter(|pair| pair[0] == pair[1]).count(),
+                0,
+                "{name}: collapsed transitions do not repeat a sample: {recent:x?}"
+            );
+            assert_eq!(
+                index,
+                events.len() as u32 + 1,
+                "{name}: each distinct transition takes one entry"
+            );
+        }
+    }
+
+    /// Repeated masks do not take extra history entries, and transitions that already land on
+    /// separate samples keep one entry per sample.
+    #[test]
+    fn pad_history_does_not_repeat_samples() {
+        const BASE: u32 = 0x1000_2000;
+        const FACE: u32 = 1;
+        const CHORD: u32 = FACE | (1 << 5);
+        let period = 268_111_856 / 234;
+        let word = |memory: &Memory, address: u32| {
+            u32::from_le_bytes(memory.peek(address, 4).try_into().unwrap())
+        };
+        let run = |events: &[(u64, u32)], batch: HidBatch| {
+            let mut memory = Memory::new();
+            memory.map("hid block", BASE, vec![0; HID_BLOCK_SIZE as usize], true);
+            let mut kernel = Kernel {
+                hid_address: Some(BASE),
+                hid_hz: 234,
+                hid_script: Vec::new(),
+                hid_pad_script: Vec::new(),
+                ..Kernel::default()
+            };
+            kernel.hid_pending = Some(HidBatch {
+                first: 1,
+                last: 1,
+                period,
+            });
+            kernel.publish_hid(&mut memory);
+            kernel.hid_pad_events.extend_from_slice(events);
+            kernel.hid_pending = Some(batch);
+            kernel.publish_hid(&mut memory);
+            let mut recent = Vec::with_capacity(3);
+            for back in 0..3 {
+                let index = (kernel.hid_pad_index as usize + 8 - back) % 8;
+                recent.push(word(&memory, BASE + 0x28 + index as u32 * 16));
+            }
+            (recent, kernel.hid_pad_index)
+        };
+
+        let tick = 4 * period;
+        let (recent, index) = run(
+            &[
+                (tick, CHORD),
+                (tick, CHORD),
+                (tick, FACE),
+                (tick, FACE),
+                (tick, 0),
+                (tick, 0),
+            ],
+            HidBatch {
+                first: tick,
+                last: tick,
+                period,
+            },
+        );
+        assert_eq!(recent, [0, FACE, CHORD]);
+        assert_eq!(
+            index, 4,
+            "only the three distinct transitions moved the index"
+        );
+
+        let first = 4 * period;
+        let (recent, index) = run(
+            &[(first, CHORD), (first + period, 0)],
+            HidBatch {
+                first,
+                last: first + period,
+                period,
+            },
+        );
+        assert_eq!(recent, [0, CHORD, 0]);
+        assert_eq!(index, 3, "one entry for each of the two samples");
+    }
+
     /// The direction bits cover the four axes and both diagonals, and the radius the console
     /// waits for: a stick inside 40 is at rest as far as the keys are concerned.
     #[test]
@@ -6658,6 +7596,87 @@ mod tests {
         block
     }
 
+    /// A ReceiveParameter the title issues while the keyboard is open waits for the keyboard's
+    /// result: answering "no data" at once makes the title stop waiting for the name.
+    #[test]
+    fn a_receive_while_the_keyboard_is_open_waits_for_its_result() {
+        let (mut memory, buffer) = buffer_page();
+        let mut kernel = Kernel::default();
+        let resume = kernel.create(Object::Event { signaled: false });
+        kernel.apt.resume = Some(resume);
+        let block_address = 0x0800_0000;
+        memory.map("keyboard block", block_address, vec![0; PAGE_SIZE], true);
+        started_keyboard(&mut kernel, 0x20, 0, "", Some(block_address));
+
+        // the title waits for the applet's result after StartLibraryApplet: the receive is
+        // held until the keyboard closes instead of being answered "no data"
+        let tls = 0x0FF0_2000;
+        memory.map("tls", tls, vec![0; PAGE_SIZE], true);
+        memory.write_u32(0, tls + 0x180, 0x400u32 << 14);
+        let result = 0x0800_0800;
+        memory.write_u32(0, tls + 0x184, result);
+        buffer.set(&mut memory, 0, CommandBuffer::header(0x000D, 2, 0));
+        buffer.set(&mut memory, 1, 0x0300);
+        buffer.set(&mut memory, 2, 0x400);
+        kernel.apt_parameter(&buffer, &mut memory, tls, true);
+        assert!(
+            kernel.apt.pending_receive.is_some(),
+            "the receive is waiting for the keyboard"
+        );
+        assert!(
+            kernel.blocked.is_some(),
+            "the calling thread is parked on the keyboard's result"
+        );
+        assert!(
+            !signaled(&kernel, resume),
+            "the parameter event is not signalled for a call that is still waiting"
+        );
+
+        kernel.keyboard_set_text("MIKURIN".to_owned());
+        assert!(kernel.keyboard_finish(&mut memory));
+        assert!(kernel.apt.pending_receive.is_none());
+        assert!(
+            kernel.apt.parameter.is_none(),
+            "the result went straight to the waiting receive"
+        );
+        assert!(
+            !signaled(&kernel, resume),
+            "no empty queue is left for the event thread to glance at"
+        );
+        let wake = kernel
+            .apt
+            .receive_event
+            .expect("the waiting thread's event");
+        assert!(signaled(&kernel, wake), "the waiting receive is released");
+        assert_eq!(
+            buffer.get(&mut memory, 0),
+            CommandBuffer::header(0x000D, 4, 4)
+        );
+        assert_eq!(buffer.get(&mut memory, 1), 0);
+        assert_eq!(buffer.get(&mut memory, 2), 0x0401);
+        assert_eq!(buffer.get(&mut memory, 3), SIGNAL_WAKEUP_BY_EXIT);
+        assert_eq!(buffer.get(&mut memory, 4), 0x400, "the config comes back");
+        assert_eq!(buffer.get(&mut memory, 5), 0x0200_0000);
+        assert_eq!(
+            buffer.get(&mut memory, 6),
+            0,
+            "the closing parameter has no object"
+        );
+        assert_eq!(buffer.get(&mut memory, 7), (0x400 << 14) | 2);
+        assert_eq!(buffer.get(&mut memory, 8), result);
+        let config = memory.peek(result, 0x400);
+        assert_eq!(config_word(&config, 0x144), 0x20);
+        assert_eq!(
+            u16::from_le_bytes(config[0x148..0x14A].try_into().unwrap()),
+            7
+        );
+        assert_eq!(
+            memory.peek(block_address + 0x20, 16),
+            [0x4D, 0, 0x49, 0, 0x4B, 0, 0x55, 0, 0x52, 0, 0x49, 0, 0x4E, 0, 0, 0],
+            "MIKURIN as UTF-16LE, terminator included"
+        );
+    }
+
     /// The name box hands the whole string over in one write: `keyboard_finish` puts a UTF-16
     /// string (terminator included) at the offset the title asked for, then reports the offset,
     /// the length and the button in the config the title gets back.
@@ -6682,11 +7701,12 @@ mod tests {
             "ミク as UTF-16LE, terminator included"
         );
 
-        let Some((applet, signal, config)) = kernel.apt.parameter.take() else {
+        let Some(parameter) = kernel.apt.parameter.take() else {
             panic!("the title was never told the keyboard closed");
         };
-        assert_eq!(applet, 0x0401, "the software keyboard's id");
-        assert_eq!(signal, SIGNAL_WAKEUP_BY_EXIT);
+        assert_eq!(parameter.sender, 0x0401, "the software keyboard's id");
+        assert_eq!(parameter.signal, SIGNAL_WAKEUP_BY_EXIT);
+        let config = parameter.data;
         assert_eq!(config_word(&config, 0x144), 0x20, "where the text starts");
         assert_eq!(
             u16::from_le_bytes(config[0x148..0x14A].try_into().unwrap()),

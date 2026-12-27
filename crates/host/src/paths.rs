@@ -1,15 +1,19 @@
 //! Where the host finds the recompiler, its overrides and the generated title library.
 //!
-//! A packaged release keeps `tools/3dsrecomp.exe` and `overrides/` in the directory of
-//! the host executable and writes generated files to the per-user cache, under this
-//! version's own directory. A source checkout builds the tool under `.build` and
-//! writes generated files into its build tree. Neither layout uses the working
-//! directory to find or place its files.
+//! A packaged release keeps `tools/3dsrecomp.exe`, the C toolchain under
+//! `tools/toolchain` and `overrides/` in the directory of the host executable and
+//! writes generated files to the per-user cache, under this version's own directory.
+//! A source checkout builds the tool under `.build` and writes generated files into
+//! its build tree. Neither layout uses the working directory to find or place its files.
 
 use std::path::{Path, PathBuf};
 
 /// The recompiler shipped next to a release host executable.
 pub const RELEASE_TOOL: &str = "tools/3dsrecomp.exe";
+/// The C compiler shipped with a release host executable.
+pub const RELEASE_CLANG: &str = "tools/toolchain/bin/clang.exe";
+/// The directory holding the bundled C toolchain in a release.
+pub const RELEASE_TOOLCHAIN_BIN: &str = "tools/toolchain/bin";
 /// The recompiler built by `tools/3dsrecomp/pin.ps1` in a source checkout.
 pub const SOURCE_TOOL: &str = ".build/tools/3dsrecomp/target/release/3dsrecomp.exe";
 /// The script that fetches and builds the recompiler in a source checkout.
@@ -78,7 +82,7 @@ impl Layout {
         }
     }
 
-    #[cfg(test)]
+    /// Whether this layout describes a packaged release rather than a source checkout.
     pub fn is_release(&self) -> bool {
         self.mode == Mode::Release
     }
@@ -99,6 +103,16 @@ impl Layout {
             Mode::Release => self.root.join(RELEASE_TOOL),
             Mode::Source => self.root.join(SOURCE_TOOL),
         }
+    }
+
+    /// The bundled C compiler a release build passes to the recompiler.
+    pub fn clang(&self) -> PathBuf {
+        self.root.join(RELEASE_CLANG)
+    }
+
+    /// The directory holding the bundled C toolchain in a release.
+    pub fn toolchain_bin(&self) -> PathBuf {
+        self.root.join(RELEASE_TOOLCHAIN_BIN)
     }
 
     /// The directory of source overrides passed to the recompiler.
@@ -166,6 +180,9 @@ impl Layout {
         if !self.root.join(RELEASE_TOOL).is_file() {
             missing.push(("recompiler", self.tool()));
         }
+        if !self.clang().is_file() {
+            missing.push(("C compiler", self.clang()));
+        }
         if !self.overrides().is_dir() {
             missing.push(("overrides", self.overrides()));
         }
@@ -185,7 +202,7 @@ impl Layout {
             .join("\n");
         Some(format!(
             "the release directory {} is incomplete; expected files:\n{list}\n\
-             keep tools/3dsrecomp.exe and overrides beside the host executable",
+             keep tools/3dsrecomp.exe, tools/toolchain and overrides beside the host executable",
             self.root.display()
         ))
     }
@@ -209,8 +226,9 @@ impl Layout {
                         message.push_str(&missing);
                     }
                     None => message.push_str(&format!(
-                        "\nthe build uses {} and {}",
+                        "\nthe build uses {}, {} and {}",
                         self.tool().display(),
+                        self.clang().display(),
                         self.overrides().display()
                     )),
                 }
@@ -316,6 +334,7 @@ mod tests {
         // The release sits inside a source checkout, but outside its target tree.
         let app = checkout.join("dist");
         write(&app.join("tools/3dsrecomp.exe"), b"");
+        write(&app.join(RELEASE_CLANG), b"");
         fs::create_dir_all(app.join("overrides")).unwrap();
 
         let exe = app.join("mirai-host.exe");
@@ -323,6 +342,8 @@ mod tests {
         assert!(layout.is_release());
         assert_eq!(layout.root(), app.as_path());
         assert_eq!(layout.tool(), app.join("tools/3dsrecomp.exe"));
+        assert_eq!(layout.clang(), app.join(RELEASE_CLANG));
+        assert_eq!(layout.toolchain_bin(), app.join(RELEASE_TOOLCHAIN_BIN));
         assert_eq!(layout.overrides(), app.join("overrides"));
         assert_eq!(layout.default_rom(), app.join(title_mirai::ROM_FILE));
         assert!(layout.missing_resources().is_empty());
@@ -379,6 +400,10 @@ mod tests {
             "{message}"
         );
         assert!(message.contains("tools/3dsrecomp.exe"), "{message}");
+        assert!(
+            message.contains(&layout.clang().display().to_string()),
+            "{message}"
+        );
         assert!(!message.contains(".ps1"), "{message}");
 
         let only_tool = root.join("only-tool");
@@ -388,6 +413,10 @@ mod tests {
         let message = layout.missing_resources_message().unwrap();
         assert!(
             message.contains(&layout.overrides().display().to_string()),
+            "{message}"
+        );
+        assert!(
+            message.contains(&layout.clang().display().to_string()),
             "{message}"
         );
         assert!(!message.contains(".ps1"), "{message}");
@@ -403,7 +432,7 @@ mod tests {
             .into_iter()
             .map(|(what, _)| what)
             .collect();
-        assert_eq!(names, vec!["recompiler", "overrides"]);
+        assert_eq!(names, vec!["recompiler", "C compiler", "overrides"]);
 
         fs::remove_dir_all(&root).unwrap();
     }
@@ -466,6 +495,10 @@ mod tests {
         assert!(!message.contains("generate.ps1"), "{message}");
         assert!(!message.contains("pwsh"), "{message}");
         assert!(message.contains("3dsrecomp.exe"), "{message}");
+        assert!(
+            message.contains(&release.clang().display().to_string()),
+            "{message}"
+        );
 
         let explicit = root.join("custom.dll");
         assert_eq!(

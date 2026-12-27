@@ -32,6 +32,67 @@ fn guest_path(name: &str) -> Option<String> {
     String::from_utf8(bytes).ok()
 }
 
+// Never join a guest path onto the host filesystem. Accept only the camera's
+// fixed DCF naming scheme and include the roll to distinguish repeated numbers.
+fn photo_name(path: &str) -> Option<String> {
+    let (roll, file) = path.strip_prefix("/DCIM/")?.split_once('/')?;
+    let number = file.strip_prefix("HNI_")?.strip_suffix(".JPG")?;
+    if roll.len() != 8
+        || !roll.bytes().all(|c| c.is_ascii_alphanumeric())
+        || number.len() != 4
+        || !number.bytes().all(|c| c.is_ascii_digit())
+    {
+        return None;
+    }
+    Some(format!("{roll}-{file}"))
+}
+
+pub(super) fn export_photos(root: &Path) -> io::Result<PathBuf> {
+    let album = root.join("photos");
+    fs::create_dir_all(&album)?;
+    let card = root.join("00000009-");
+    if !card.try_exists()? {
+        return Ok(album);
+    }
+    for entry in fs::read_dir(card)? {
+        let entry = entry?;
+        let Some(name) = entry
+            .file_name()
+            .to_str()
+            .and_then(guest_path)
+            .as_deref()
+            .and_then(photo_name)
+        else {
+            continue;
+        };
+        let dest = album.join(name);
+        if !entry.file_type()?.is_file() || dest.try_exists()? {
+            continue;
+        }
+        let data = fs::read(entry.path())?;
+        if data.starts_with(&[0xff, 0xd8, 0xff]) {
+            let mut file = fs::File::create_new(&dest)?;
+            if let Err(err) = file.write_all(&data) {
+                drop(file);
+                let _ = fs::remove_file(dest);
+                return Err(err);
+            }
+        }
+    }
+    Ok(album)
+}
+
+#[test]
+fn only_camera_files_are_exported() {
+    assert_eq!(
+        photo_name("/DCIM/100NIN03/HNI_0002.JPG").as_deref(),
+        Some("100NIN03-HNI_0002.JPG")
+    );
+    assert_eq!(photo_name("/DCIM/100NIN03/../HNI_0002.JPG"), None);
+    assert_eq!(photo_name("/DCIM/100NIN03/HNI_00:2.JPG"), None);
+    assert_eq!(photo_name("/Nintendo 3DS/Private/phtcache.bin"), None);
+}
+
 impl Archive {
     pub(super) fn open(root: Option<&Path>, id: u32, kind: u32, path: &[u8]) -> io::Result<Self> {
         let mut files = BTreeMap::new();

@@ -3,6 +3,8 @@
 //! Interactive startup opens the launcher before touching the game. Diagnostic runs
 //! can instead load the title directly and run a bounded instruction budget.
 
+#![cfg_attr(all(windows, not(test)), windows_subsystem = "windows")]
+
 mod audio;
 mod config;
 mod engine;
@@ -27,6 +29,7 @@ struct Options {
     rom: PathBuf,
     rom_given: bool,
     launcher: bool,
+    prepare: bool,
     lib: Option<PathBuf>,
     budget: i64,
     slice: i32,
@@ -56,6 +59,7 @@ fn usage() -> &'static str {
      --dump     <address>:<bytes>, print that guest range as words (address and bytes both hex)\n\
      --window   open the launcher (default); with diagnostic options, run directly in a window\n\
      --play     skip the launcher and play with persistent saves\n\
+     --prepare  build the game library without a window (requires --rom and --lib)\n\
      --headless run directly without a window (implicit for budget, dump, picture, entry or slice)\n\
      --config   read the window and input settings from this TOML file\n\
      --picture  write the top screen's framebuffer to this PNG when the run ends"
@@ -92,6 +96,7 @@ fn parse_args(mut args: impl Iterator<Item = String>) -> Result<Options, String>
         rom: paths::Layout::current().default_rom(),
         rom_given: false,
         launcher: false,
+        prepare: false,
         lib: None,
         budget: 100_000,
         slice: 10_000,
@@ -148,6 +153,7 @@ fn parse_args(mut args: impl Iterator<Item = String>) -> Result<Options, String>
                 ));
             }
             "--window" | "--headless" | "--play" => mode = Some(arg),
+            "--prepare" => options.prepare = true,
             "--config" => {
                 options.config = Some(PathBuf::from(args.next().ok_or("--config needs a path")?))
             }
@@ -157,6 +163,15 @@ fn parse_args(mut args: impl Iterator<Item = String>) -> Result<Options, String>
             "-h" | "--help" => return Err(usage().to_owned()),
             other => return Err(format!("unknown argument {other}\n\n{}", usage())),
         }
+    }
+    if options.prepare {
+        if mode.is_some() || diagnostic || !options.rom_given || options.lib.is_none() {
+            return Err(
+                "Use --prepare --rom <dump> --lib <output.dll> without a play or diagnostic mode"
+                    .into(),
+            );
+        }
+        return Ok(options);
     }
     options.window = match mode.as_deref() {
         Some("--headless") => false,
@@ -238,6 +253,16 @@ fn install_logger() {
 }
 
 fn main() -> ExitCode {
+    // Keep diagnostics in the invoking shell without opening a console from Explorer.
+    #[cfg(windows)]
+    {
+        #[link(name = "kernel32")]
+        unsafe extern "system" {
+            fn AttachConsole(process_id: u32) -> i32;
+        }
+        // SAFETY: ATTACH_PARENT_PROCESS takes no pointers. No parent console is normal.
+        unsafe { AttachConsole(u32::MAX) };
+    }
     install_logger();
     raise_stack_limit();
     if std::env::var_os("MIRAI_IPC_TRACE").is_some() {
@@ -342,6 +367,13 @@ impl Game {
 }
 
 fn run(mut options: Options) -> Result<ExitCode, String> {
+    if options.prepare {
+        let output = options.lib.as_deref().ok_or("Missing --lib")?;
+        println!("progress 0 Checking the Japanese game dump");
+        rebuild::prepare(&options.rom, output)?;
+        println!("progress 1 Game library ready");
+        return Ok(ExitCode::SUCCESS);
+    }
     loop {
         if let Some(code) = run_session(&mut options)? {
             return Ok(code);
@@ -959,6 +991,16 @@ fn run_session(options: &mut Options) -> Result<Option<ExitCode>, String> {
 #[cfg(test)]
 mod startup_tests {
     use super::*;
+
+    #[test]
+    fn prepare_requires_explicit_paths_and_never_opens_a_window() {
+        let parse = |args: &str| parse_args(args.split_whitespace().map(str::to_owned));
+        let options = parse("--prepare --rom game.cci --lib build/game.dll").unwrap();
+        assert!(options.prepare && !options.window && !options.launcher);
+        assert!(parse("--prepare --rom game.cci").is_err());
+        assert!(parse("--prepare --lib game.dll").is_err());
+        assert!(parse("--prepare --rom game.cci --lib game.dll --play").is_err());
+    }
 
     #[test]
     fn startup_modes_preserve_scripted_runs() {

@@ -17,6 +17,21 @@ use crate::kernel::Kernel;
 use crate::layout::Image;
 use crate::mem::Memory;
 
+fn open_photo_album(root: &std::path::Path) -> std::io::Result<()> {
+    let path = std::path::absolute(Kernel::export_photos(root)?)?;
+    #[cfg(windows)]
+    let browser = "explorer.exe";
+    #[cfg(target_os = "macos")]
+    let browser = "open";
+    #[cfg(not(any(windows, target_os = "macos")))]
+    let browser = "xdg-open";
+    let mut child = std::process::Command::new(browser).arg(path).spawn()?;
+    std::thread::spawn(move || {
+        let _ = child.wait();
+    });
+    Ok(())
+}
+
 /// How much of the run a report keeps for the first offender lists.
 const KEEP: usize = 8;
 
@@ -578,7 +593,8 @@ impl Engine {
             audio_output: None,
             audio_applied: None,
             click_last: [0; 2],
-            audio_output_off: std::env::var_os("MIRAI_NO_AUDIO").is_some(),
+            audio_output_off: std::env::var_os("MIRAI_NO_AUDIO").is_some()
+                || std::env::var_os("MIRAI_INPUT").is_some(),
             last_input_frame: u64::MAX,
             input_path: std::env::var_os("MIRAI_INPUT").map(std::path::PathBuf::from),
             input_offset: 0,
@@ -1325,6 +1341,12 @@ impl Engine {
             // The window: whoever is watching wants the screens as the title presents them,
             // which is once per presented frame, not once per PNG on a timer.
             if new_frame && frames != 0 && self.panels.is_some() {
+                // Use the desktop's photo browser only for interactive sessions.
+                if let Some(album) = self.kernel.take_photo_album() {
+                    if let Err(err) = open_photo_album(&album) {
+                        eprintln!("Cannot open photo album {}: {err}", album.display());
+                    }
+                }
                 // the screens straight off the GPU when it still holds them, and a picture read
                 // back out of memory only when it does not
                 let top = self.kernel.gpu.screen_image(&self.memory, 0);

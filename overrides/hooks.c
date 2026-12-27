@@ -73,6 +73,17 @@ RECOMP_OVERRIDE(0x0020769C) {
     RETURN_TO(ctx->r[14]);
 }
 
+/* Register costume and shop controllers without skipping input or animations. */
+RECOMP_OVERRIDE(0x001D9728) {
+    report(ctx, 0x001D9728);
+    TAIL_CALL(RECOMP_ORIGINAL(0x001D9728));
+}
+
+RECOMP_OVERRIDE(0x003D2770) {
+    report(ctx, 0x003D2770);
+    TAIL_CALL(RECOMP_ORIGINAL(0x003D2770));
+}
+
 /* Keep expression changes responsive between ticks. */
 RECOMP_OVERRIDE(0x0012A154) {
     if (ctx->r[14] == 0x00110C60 && frame_scale(ctx, 0x0012A154) == 0.0f)
@@ -85,6 +96,38 @@ RECOMP_OVERRIDE(0x0011FFBC) {
     if (ctx->r[14] == 0x00110B9C && frame_scale(ctx, 0x0011FFBC) == 0.0f)
         RETURN_TO(ctx->r[14]);
     TAIL_CALL(RECOMP_ORIGINAL(0x0011FFBC));
+}
+
+/* Both the gallery and title screen consume movie frames here. Their callers
+ * continue processing input and testing for completion on every refresh. */
+RECOMP_OVERRIDE(0x00399624) {
+    if (frame_scale(ctx, 0x00399624) == 0.0f)
+        RETURN_TO(ctx->r[14]);
+    TAIL_CALL(RECOMP_ORIGINAL(0x00399624));
+}
+
+/* Identify the active title bar before it updates its scroll counter. */
+RECOMP_OVERRIDE(0x0039A4A0) {
+    report(ctx, 0x0039A4A0);
+    TAIL_CALL(RECOMP_ORIGINAL(0x0039A4A0));
+}
+
+/* The player also uses the animation increment as a unit scale for its text.
+ * Correct only the advancing disc sample, not the shared constant or paused pose. */
+RECOMP_OVERRIDE(0x002E7310) {
+    if (ctx->r[14] == 0x0039B0A0) {
+        float scale = frame_scale(ctx, 0x002E7310);
+        if (scale != 1.0f) {
+            uint32_t base = ctx->r[11];
+            float start = vfp_from_s(mem_read32(ctx, base + 0x8c));
+            float end = vfp_from_s(mem_read32(ctx, base + 0x90));
+            float sample = vfp_from_s(ctx->vfp[0]) - (1.0f - scale);
+            if (sample < start) sample += end - start;
+            ctx->vfp[0] = vfp_to_s_in(*ctx->fpscr, sample);
+            mem_write32(ctx, base + 0x94, ctx->vfp[0]);
+        }
+    }
+    TAIL_CALL(RECOMP_ORIGINAL(0x002E7310));
 }
 
 /* Restore the speed before returning to the scheduler. */

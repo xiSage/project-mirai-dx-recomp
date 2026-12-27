@@ -215,6 +215,10 @@ pub struct Screens {
     typing_dismissed: bool,
     /// the view whose window had the focus last: the page follows the window in use
     focused_view: usize,
+    /// the window SDL last reported as having keyboard focus; a window the pointer went to
+    /// is followed without SDL reporting a change, so the message is only acted on when it
+    /// is a different one
+    sdl_focused: Option<u32>,
     /// the window the page's frames go to now: moving to another window must hand it the
     /// whole font atlas again, because a texture map is only sent in full once per context
     page_window: Option<u32>,
@@ -318,6 +322,7 @@ impl Screens {
             typing: None,
             typing_dismissed: false,
             focused_view: 0,
+            sdl_focused: None,
             page_window: None,
             ui_cursor: UiCursor::Arrow,
             cursor_set: None,
@@ -389,7 +394,9 @@ impl Screens {
         // context's first frame only: a fresh context makes the next frame send it all again,
         // while the page keeps the section it was showing
         self.ui.reset_context();
-        if let Some(window_id) = self._sdl.keyboard().focused_window_id() {
+        let sdl_focused = self._sdl.keyboard().focused_window_id();
+        self.sdl_focused = sdl_focused;
+        if let Some(window_id) = sdl_focused {
             if let Some(index) = self.view_index(window_id) {
                 self.focused_view = index;
             }
@@ -876,12 +883,18 @@ impl Screens {
             self.handle_window_event(*window_id, win_event);
             return;
         }
+        if let Event::MouseButtonDown { window_id, .. } | Event::FingerDown { window_id, .. } =
+            &event
+        {
+            self.follow_pointer(*window_id);
+        }
         if self.ui_active() {
             // a pointer on the window the page is not on moves the page there when the
             // focus follows; the click must not also press whatever sits under the same
             // point of the page
-            if let Event::MouseButtonDown { window_id, .. } | Event::MouseMotion { window_id, .. } =
-                &event
+            if let Event::MouseButtonDown { window_id, .. }
+            | Event::MouseMotion { window_id, .. }
+            | Event::FingerDown { window_id, .. } = &event
             {
                 if self.page_window.is_some_and(|page| page != *window_id) {
                     return;
@@ -1102,9 +1115,7 @@ impl Screens {
                 }
             }
             WindowEvent::FocusGained => {
-                if let Some(index) = self.view_index(window_id) {
-                    self.focused_view = index;
-                }
+                self.follow_pointer(window_id);
                 if self.ui_active() {
                     self.ui_events.push(InputEvent::Focused(true));
                 }
@@ -1117,6 +1128,23 @@ impl Screens {
     /// of them has had the focus.
     fn focused_view(&self) -> usize {
         self.focused_view.min(self.views.len().saturating_sub(1))
+    }
+
+    /// A window was clicked or touched: the page follows the pointer even when SDL reports
+    /// no focus change, so the name box stays usable on the screen that was pressed.
+    fn follow_pointer(&mut self, window_id: u32) {
+        let Some(index) = self.view_index(window_id) else {
+            return;
+        };
+        // keep the last reported window as the baseline: only a later change from SDL
+        // moves the focus away again
+        let reported = self._sdl.keyboard().focused_window_id();
+        follow_pointer_focus(
+            &mut self.focused_view,
+            &mut self.sdl_focused,
+            index,
+            reported,
+        );
     }
 
     /// Starts or stops SDL's text input events. They are off by default and an input method
@@ -2059,12 +2087,17 @@ impl Screens {
     pub fn present(&mut self, top: Shown, bottom: Shown, caption: Option<&str>) {
         let now = Instant::now();
         // focus follows SDL's own answer, so a rebuilt or newly focused window is the one the
-        // page and the HUD are drawn on without waiting for a focus event
-        if let Some(window_id) = self._sdl.keyboard().focused_window_id() {
-            if let Some(index) = self.view_index(window_id) {
-                self.focused_view = index;
-            }
-        }
+        // page and the HUD are drawn on without waiting for a focus event. Only a change of
+        // answer moves it: the same window keeps being reported after the pointer already
+        // chose another one, and must not pull the page back.
+        let sdl_focused = self._sdl.keyboard().focused_window_id();
+        let index = sdl_focused.and_then(|window_id| self.view_index(window_id));
+        follow_sdl_focus(
+            &mut self.focused_view,
+            &mut self.sdl_focused,
+            sdl_focused,
+            index,
+        );
         if let Some(last) = self.last_present {
             let seconds = now.duration_since(last).as_secs_f32();
             if seconds > 0.0 {
@@ -2472,6 +2505,36 @@ fn typing_caption(caption: Option<&str>, dismissed: &mut bool) -> Option<String>
         }
         (Some(_), true) => None,
         (Some(text), false) => Some(text.to_owned()),
+    }
+}
+
+/// Makes the view the pointer went to the focused one. SDL's current answer is recorded
+/// as the baseline, so a stale answer repeated afterwards does not pull the page back.
+fn follow_pointer_focus(
+    view: &mut usize,
+    last_sdl: &mut Option<u32>,
+    index: usize,
+    sdl_focused: Option<u32>,
+) {
+    *view = index;
+    *last_sdl = sdl_focused;
+}
+
+/// Applies SDL's reported keyboard-focus window only when it changed since the last report.
+/// The pointer may already have moved the page to the other screen while SDL keeps naming
+/// the same window; only a changed answer means the keyboard focus itself moved.
+fn follow_sdl_focus(
+    view: &mut usize,
+    last_sdl: &mut Option<u32>,
+    sdl_focused: Option<u32>,
+    index: Option<usize>,
+) {
+    if *last_sdl == sdl_focused {
+        return;
+    }
+    *last_sdl = sdl_focused;
+    if let Some(index) = index {
+        *view = index;
     }
 }
 
@@ -2956,5 +3019,48 @@ mod tests {
             typing_caption(Some(""), &mut dismissed),
             Some(String::new())
         );
+    }
+
+    /// In dual-screen mode the page follows a click or touch on either window at once. SDL
+    /// still reporting the window it reported before that click must not pull the page
+    /// back to it; only a changed SDL answer does.
+    #[test]
+    fn the_page_follows_a_pointer_across_the_two_screens() {
+        let mut view = 0;
+        let mut last_sdl = Some(10);
+        // the first report names the top window and changes nothing
+        follow_sdl_focus(&mut view, &mut last_sdl, Some(10), Some(0));
+        assert_eq!(view, 0);
+        // the pointer presses the bottom window while SDL still names the top one
+        follow_pointer_focus(&mut view, &mut last_sdl, 1, Some(10));
+        assert_eq!(view, 1);
+        assert_eq!(last_sdl, Some(10));
+        // the same SDL answer is repeated: the page stays on the screen that was pressed
+        follow_sdl_focus(&mut view, &mut last_sdl, Some(10), Some(0));
+        assert_eq!(view, 1);
+        // SDL agrees the focus moved to the bottom window: the page stays there
+        follow_sdl_focus(&mut view, &mut last_sdl, Some(20), Some(1));
+        assert_eq!(view, 1);
+        assert_eq!(last_sdl, Some(20));
+        // the keyboard focus really returns to the top window: the page follows it
+        follow_sdl_focus(&mut view, &mut last_sdl, Some(10), Some(0));
+        assert_eq!(view, 0);
+    }
+
+    /// The first SDL focus report after startup moves the page to that window, and a report
+    /// that names no window leaves it where it was.
+    #[test]
+    fn the_first_sdl_focus_report_moves_the_page() {
+        let mut view = 0;
+        let mut last_sdl = None;
+        follow_sdl_focus(&mut view, &mut last_sdl, None, None);
+        assert_eq!(view, 0);
+        assert_eq!(last_sdl, None);
+        follow_sdl_focus(&mut view, &mut last_sdl, Some(20), Some(1));
+        assert_eq!(view, 1);
+        assert_eq!(last_sdl, Some(20));
+        follow_sdl_focus(&mut view, &mut last_sdl, None, None);
+        assert_eq!(view, 1);
+        assert_eq!(last_sdl, None);
     }
 }

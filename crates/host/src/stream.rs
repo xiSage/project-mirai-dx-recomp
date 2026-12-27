@@ -26,6 +26,10 @@ pub struct Bcstm {
     pub data_offset: usize,
     /// 16 coefficients per channel, in the order the ADPCM frames index them.
     pub coefficients: Vec<[i16; 16]>,
+    /// Whether the stream repeats after its last sample.
+    pub loops: bool,
+    /// The sample a looping stream wraps back to.
+    pub loop_start: usize,
 }
 
 fn u16_at(bytes: &[u8], offset: usize) -> Result<u16, String> {
@@ -88,11 +92,13 @@ impl Bcstm {
         if codec != 2 {
             return Err(format!("BCSTM: codec {codec} is not DSP ADPCM"));
         }
+        let loops = u8_at(bytes, stream + 0x01)? != 0;
         let channels = u8_at(bytes, stream + 0x02)? as usize;
         if channels == 0 {
             return Err("BCSTM: no channels".into());
         }
         let sample_rate = u32_at(bytes, stream + 0x04)?;
+        let loop_start = u32_at(bytes, stream + 0x08)? as usize;
         let num_samples = u32_at(bytes, stream + 0x0C)? as usize;
         let block_count = u32_at(bytes, stream + 0x10)? as usize;
         let block_size = u32_at(bytes, stream + 0x14)? as usize;
@@ -161,6 +167,8 @@ impl Bcstm {
             last_block_padded,
             data_offset: data_start,
             coefficients,
+            loops,
+            loop_start,
         })
     }
 
@@ -277,6 +285,102 @@ struct StreamSource {
     next_block: usize,
     history: [[i16; 2]; 2],
     decoded: Vec<[i16; 2]>,
+    /// The decoder state at the loop point's block and the first frame at the loop point.
+    /// Captured on the first sequential pass so a loop resumes with the same ADPCM history
+    /// instead of zeroed state.
+    loop_anchor: Option<LoopAnchor>,
+}
+
+#[derive(Debug, Clone, Copy)]
+struct LoopAnchor {
+    history: [[i16; 2]; 2],
+    first: [i16; 2],
+}
+
+/// Decodes one block into interleaved stereo frames, carrying the ADPCM history.
+fn decode_stream_block(
+    stream: &Bcstm,
+    bytes: &[u8],
+    block: usize,
+    history: &mut [[i16; 2]; 2],
+) -> Vec<[i16; 2]> {
+    let last = block + 1 == stream.block_count;
+    let count = if last {
+        stream.last_block_samples.max(1)
+    } else {
+        stream.block_samples
+    };
+    let mut channels: Vec<Vec<i16>> = Vec::with_capacity(stream.channels);
+    for channel in 0..stream.channels {
+        let stride = if last {
+            stream.last_block_padded.max(stream.last_block_size).max(1)
+        } else {
+            stream.block_size
+        };
+        let offset =
+            stream.data_offset + block * stream.channels * stream.block_size + channel * stride;
+        if offset >= bytes.len() {
+            channels.push(Vec::new());
+            continue;
+        }
+        let end = (offset + stride).min(bytes.len());
+        let decoded = decode_channel(
+            &bytes[offset..end],
+            count,
+            &stream.coefficients[channel],
+            &mut history[channel],
+        );
+        channels.push(decoded);
+    }
+    let present = channels.iter().map(Vec::len).min().unwrap_or(0);
+    let mut frames = Vec::with_capacity(present);
+    for frame in 0..present {
+        let left = channels[0][frame];
+        let right = if stream.channels > 1 {
+            channels[1][frame]
+        } else {
+            left
+        };
+        frames.push([left, right]);
+    }
+    frames
+}
+
+impl StreamSource {
+    /// Rebuilds the loop anchor by decoding from the start of the file. Only needed when
+    /// playback began after the loop block and the sequential pass never crossed it.
+    fn compute_loop_anchor(&self) -> Option<LoopAnchor> {
+        let stream = &self.stream;
+        if !stream.loops || stream.loop_start >= stream.num_samples {
+            return None;
+        }
+        let block_samples = stream.block_samples.max(1);
+        let loop_block = stream.loop_start / block_samples;
+        if loop_block >= stream.block_count {
+            return None;
+        }
+        let mut history = [[0i16; 2]; 2];
+        for block in 0..=loop_block {
+            let start_history = history;
+            let frames = decode_stream_block(stream, &self.bytes, block, &mut history);
+            if block == loop_block {
+                let offset = stream.loop_start - block * block_samples;
+                let first = *frames.get(offset)?;
+                return Some(LoopAnchor {
+                    history: start_history,
+                    first,
+                });
+            }
+        }
+        None
+    }
+
+    fn ensure_loop_anchor(&mut self) {
+        if self.loop_anchor.is_none() {
+            let anchor = self.compute_loop_anchor();
+            self.loop_anchor = anchor;
+        }
+    }
 }
 
 #[derive(Debug)]
@@ -287,8 +391,8 @@ pub struct Player {
     /// Source sample position, kept fractional for interpolation while mixing.
     position: f64,
     step: f64,
-    /// A wave the title asks to repeat wraps back here instead of stopping. Streams keep
-    /// the title's own loop handling, so this stays empty for them.
+    /// A looping track wraps back here instead of stopping: for a wave it is the point the
+    /// title asks for, and for a stream it is the file's own loop start.
     loop_start: Option<f64>,
 }
 
@@ -308,6 +412,11 @@ impl Player {
         let block_samples = stream.block_samples.max(1);
         let position = skip.min(stream.num_samples);
         let base = position / block_samples * block_samples;
+        let loop_start = if stream.loops && stream.loop_start < stream.num_samples {
+            Some(stream.loop_start as f64)
+        } else {
+            None
+        };
         let mut player = Player {
             frames: Default::default(),
             source: Some(StreamSource {
@@ -315,12 +424,13 @@ impl Player {
                 base,
                 history: [[0i16; 2]; 2],
                 decoded: Vec::new(),
+                loop_anchor: None,
                 stream,
                 bytes,
             }),
             position: position as f64,
             step,
-            loop_start: None,
+            loop_start,
         };
         player.ensure(position + 2);
         Ok(player)
@@ -366,8 +476,9 @@ impl Player {
     /// Changes whether the player repeats, for a sound whose engine voice begins or
     /// stops repeating after it started. `None` stops at the end again.
     pub fn set_loop(&mut self, loop_start: Option<usize>) {
+        let length = self.len();
         self.loop_start = loop_start
-            .filter(|start| *start < self.frames.len())
+            .filter(|start| *start < length)
             .map(|start| start as f64);
     }
 
@@ -377,6 +488,33 @@ impl Player {
             return;
         };
         let block_samples = source.stream.block_samples.max(1);
+        // A looping stream jumps back to its loop point. Restart the decode window at the
+        // loop block with the decoder state captured there, so playback continues from the
+        // loop start instead of staying at the end of the file. Starting at the loop block
+        // (not merely the block holding the new position) keeps the history correct even
+        // when the loop point sits near the end of a block.
+        let position = self.position as usize;
+        if position < source.base {
+            source.ensure_loop_anchor();
+            let reset_to_loop = source.stream.loops
+                && position >= source.stream.loop_start
+                && source.loop_anchor.is_some();
+            let base = if reset_to_loop {
+                source.stream.loop_start / block_samples * block_samples
+            } else {
+                position / block_samples * block_samples
+            };
+            source.base = base;
+            source.next_block = base / block_samples;
+            source.history = if reset_to_loop {
+                source
+                    .loop_anchor
+                    .map_or([[0i16; 2]; 2], |anchor| anchor.history)
+            } else {
+                [[0i16; 2]; 2]
+            };
+            source.decoded.clear();
+        }
         while source.base + source.decoded.len() < end
             && source.next_block < source.stream.block_count
         {
@@ -388,49 +526,24 @@ impl Player {
             source.decoded.drain(..consumed);
             source.base += consumed;
             let block = source.next_block;
-            let last = block + 1 == source.stream.block_count;
-            let count = if last {
-                source.stream.last_block_samples.max(1)
-            } else {
-                block_samples
-            };
-            let mut channels: Vec<Vec<i16>> = Vec::with_capacity(source.stream.channels);
-            for channel in 0..source.stream.channels {
-                let stride = if last {
-                    source
-                        .stream
-                        .last_block_padded
-                        .max(source.stream.last_block_size)
-                        .max(1)
-                } else {
-                    source.stream.block_size
-                };
-                let offset = source.stream.data_offset
-                    + block * source.stream.channels * source.stream.block_size
-                    + channel * stride;
-                if offset >= source.bytes.len() {
-                    channels.push(Vec::new());
-                    continue;
+            let capture_loop = source.loop_anchor.is_none()
+                && source.stream.loops
+                && source.stream.loop_start < source.stream.num_samples
+                && block == source.stream.loop_start / block_samples;
+            let start_history = source.history;
+            let frames =
+                decode_stream_block(&source.stream, &source.bytes, block, &mut source.history);
+            if capture_loop {
+                let offset = source.stream.loop_start - block * block_samples;
+                if let Some(first) = frames.get(offset).copied() {
+                    source.loop_anchor = Some(LoopAnchor {
+                        history: start_history,
+                        first,
+                    });
                 }
-                let end = (offset + stride).min(source.bytes.len());
-                let decoded = decode_channel(
-                    &source.bytes[offset..end],
-                    count,
-                    &source.stream.coefficients[channel],
-                    &mut source.history[channel],
-                );
-                channels.push(decoded);
             }
-            let present = channels.iter().map(Vec::len).min().unwrap_or(0);
-            for frame in 0..present {
-                let left = channels[0][frame];
-                let right = if source.stream.channels > 1 {
-                    channels[1][frame]
-                } else {
-                    left
-                };
-                source.decoded.push([left, right]);
-            }
+            let present = frames.len();
+            source.decoded.extend(frames);
             source.next_block += 1;
             if present == 0 {
                 break;
@@ -455,6 +568,22 @@ impl Player {
     pub fn mix_gain(&mut self, out: &mut [[i16; 2]; 160], gain: f32) {
         let gain = gain as f64;
         for frame in out.iter_mut() {
+            if let Some(start) = self.loop_start {
+                let end = self
+                    .source
+                    .as_ref()
+                    .map_or(0, |source| source.stream.num_samples);
+                let end = end as f64;
+                if self.position >= end - 1.0 {
+                    if let Some(source) = self.source.as_mut() {
+                        source.ensure_loop_anchor();
+                    }
+                }
+                if self.position >= end && self.source.is_some() {
+                    let span = (end - start).max(1.0);
+                    self.position = start + (self.position - start) % span;
+                }
+            }
             self.ensure(self.position as usize + 2);
             let (a, b, fraction) = if self.source.is_some() {
                 let source = match self.source.as_ref() {
@@ -462,15 +591,40 @@ impl Player {
                     None => return,
                 };
                 let absolute = self.position as usize;
-                if absolute < source.base || absolute - source.base + 1 >= source.decoded.len() {
-                    return;
+                let end = source.stream.num_samples;
+                let at_loop_end = match self.loop_start {
+                    Some(start) => end > 0 && (start as usize) < end && absolute >= end - 1,
+                    None => false,
+                };
+                if at_loop_end {
+                    let last = end - 1;
+                    if last < source.base
+                        || last - source.base >= source.decoded.len()
+                        || source.loop_anchor.is_none()
+                    {
+                        return;
+                    }
+                    let first = match source.loop_anchor {
+                        Some(anchor) => anchor.first,
+                        None => return,
+                    };
+                    (
+                        source.decoded[last - source.base],
+                        first,
+                        self.position - last as f64,
+                    )
+                } else {
+                    if absolute < source.base || absolute - source.base + 1 >= source.decoded.len()
+                    {
+                        return;
+                    }
+                    let index = absolute - source.base;
+                    (
+                        source.decoded[index],
+                        source.decoded[index + 1],
+                        self.position - absolute as f64,
+                    )
                 }
-                let index = absolute - source.base;
-                (
-                    source.decoded[index],
-                    source.decoded[index + 1],
-                    self.position - absolute as f64,
-                )
             } else {
                 if let Some(start) = self.loop_start {
                     // Wrap before the last sample is behind us: a 44100 Hz wave advances
@@ -570,6 +724,8 @@ mod tests {
             last_block_padded: 8,
             data_offset: 0,
             coefficients: vec![[0; 16]; 2],
+            loops: false,
+            loop_start: 0,
         };
         let bytes: Vec<u8> = (0..800).map(|n| (n % 127) as u8).collect();
         let all = stream.decode(&bytes);
@@ -586,6 +742,129 @@ mod tests {
                 assert!(live.source.as_ref().unwrap().decoded.len() <= stream.block_samples + 1);
             }
         }
+    }
+
+    fn looped_synthetic_stream() -> (Bcstm, Vec<u8>) {
+        // Nonzero coefficients make the ADPCM history matter, so a loop that resumes with
+        // zeroed history decodes different samples from the first pass.
+        let mut table = [0i16; 16];
+        for pair in 0..8 {
+            table[pair * 2] = 2048;
+        }
+        let stream = Bcstm {
+            channels: 2,
+            sample_rate: 44100,
+            num_samples: 14 * 50,
+            block_count: 50,
+            block_size: 8,
+            block_samples: 14,
+            last_block_size: 8,
+            last_block_samples: 14,
+            last_block_padded: 8,
+            data_offset: 0,
+            coefficients: vec![table; 2],
+            loops: true,
+            // Not block aligned: the loop block still has to resume at its start with the
+            // right history, then skip to the loop point inside it.
+            loop_start: 14 * 13 + 3,
+        };
+        let bytes: Vec<u8> = (0..800u32)
+            .map(|n| ((n * 53 + n / 9) % 251) as u8)
+            .collect();
+        (stream, bytes)
+    }
+
+    #[test]
+    fn looped_stream_keeps_the_last_sample_at_the_wrap() {
+        let (stream, bytes) = looped_synthetic_stream();
+        let all = stream.decode(&bytes);
+        let last = stream.num_samples - 1;
+        let first = stream.loop_start;
+        assert_ne!(
+            all[last], all[first],
+            "test data must distinguish the last sample from the loop point"
+        );
+        let mut player = Player::stream(stream.clone(), bytes, 0).unwrap();
+        // Land inside the final source sample. The pair being mixed has to be the last
+        // sample followed by the loop point, not the loop point followed by its successor.
+        let fraction = 0.25;
+        player.position = last as f64 + fraction;
+        let mut frame = [[0i16; 2]; 160];
+        player.mix_gain(&mut frame, 1.0);
+        for channel in 0..2 {
+            let a = all[last][channel] as f64;
+            let b = all[first][channel] as f64;
+            let expected = (a + (b - a) * fraction).round() as i16;
+            assert_eq!(
+                frame[0][channel], expected,
+                "channel {channel} did not interpolate the last sample into the loop point"
+            );
+        }
+    }
+
+    #[test]
+    fn looped_stream_resumes_with_the_cached_loop_block_history() {
+        let (stream, bytes) = looped_synthetic_stream();
+        let all = stream.decode(&bytes);
+        let mut player = Player::stream(stream.clone(), bytes, 0).unwrap();
+        let mut frame = [[0i16; 2]; 160];
+        // First pass crosses the loop block and ends inside the final sample's interval.
+        player.position = (stream.num_samples - 1) as f64 + 0.1;
+        player.mix_gain(&mut frame, 1.0);
+        // The wrap back to the loop point must reset the decode window to the loop block
+        // with the history that block started with on the first pass.
+        let source = player.source.as_ref().unwrap();
+        let block_start = stream.loop_start / stream.block_samples * stream.block_samples;
+        assert!(
+            source.base >= block_start && source.base < stream.num_samples,
+            "the decode window sits at {}, outside the loop",
+            source.base
+        );
+        let decoded = &source.decoded;
+        assert!(!decoded.is_empty());
+        assert_eq!(
+            &decoded[..],
+            &all[source.base..source.base + decoded.len()],
+            "the loop resumed with different ADPCM history"
+        );
+        assert!(
+            (stream.loop_start..stream.num_samples).contains(&player.position()),
+            "the wrapped stream sits at {}, outside its loop",
+            player.position()
+        );
+    }
+
+    #[test]
+    fn looped_stream_keeps_playing_past_its_end() {
+        let (stream, bytes) = looped_synthetic_stream();
+        let mut player = Player::stream(stream.clone(), bytes, 0).unwrap();
+        let mut silent_runs = 0;
+        let mut loud = 0;
+        for _ in 0..200 {
+            let mut frame = [[0i16; 2]; 160];
+            player.mix_gain(&mut frame, 1.0);
+            let heard = frame
+                .iter()
+                .filter(|sample| sample[0] != 0 || sample[1] != 0)
+                .count();
+            if heard == 0 {
+                silent_runs += 1;
+            }
+            loud += heard;
+        }
+        assert!(
+            loud > 30_000,
+            "the loop produced mostly silence ({loud} loud samples)"
+        );
+        assert!(
+            silent_runs == 0,
+            "{silent_runs} silent frames: the stream stalled at its end"
+        );
+        assert!(
+            (stream.loop_start..stream.num_samples).contains(&player.position()),
+            "the wrapped stream sits at {}, outside its loop",
+            player.position()
+        );
     }
 
     #[test]
@@ -632,6 +911,32 @@ mod tests {
             mixed |= frame.iter().any(|sample| sample[0] != 0 || sample[1] != 0);
         }
         assert!(mixed, "the player produced only silence");
+    }
+
+    #[test]
+    fn looped_local_bcstm_wraps_after_its_last_sample() {
+        let Some(bytes) = optional_bcstm() else {
+            eprintln!("MIRAI_TEST_BCSTM is not set; skipping");
+            return;
+        };
+        let stream = Bcstm::parse(&bytes).expect("the file parses");
+        if !stream.loops {
+            eprintln!("MIRAI_TEST_BCSTM is not looped; skipping");
+            return;
+        }
+        let frames_to_end = (stream.num_samples as f64
+            / (stream.sample_rate as f64 / crate::audio::SAMPLE_RATE * 160.0))
+            .ceil() as usize;
+        let mut player = Player::stream(stream.clone(), bytes, 0).unwrap();
+        for _ in 0..frames_to_end + 2 {
+            let mut frame = [[0i16; 2]; 160];
+            player.mix_gain(&mut frame, 1.0);
+        }
+        assert!(
+            (stream.loop_start..stream.num_samples).contains(&player.position()),
+            "the looped file sits at {}, outside its loop",
+            player.position()
+        );
     }
 
     #[test]

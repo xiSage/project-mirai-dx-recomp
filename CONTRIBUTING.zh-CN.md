@@ -5,6 +5,9 @@
 本项目为 Project Mirai Deluxe（日版）的重编译代码提供运行环境。仓库不包含游戏
 本体、ROM 或解密后的游戏资源。本仓库的原创代码采用 MIT 许可。
 
+玩家不需要这套开发环境：便携预览包自带宿主、重编译器和编译器。候选包和维护者流程见
+[打包与候选版本](#打包与候选版本)。本文说明从源码构建、检查和打包。
+
 ## 环境要求
 
 - Windows 10 或 11（x64）、Git 和 PowerShell 7（`pwsh`）
@@ -16,6 +19,10 @@
 - 只有可选的音频检查需要 Python 3，统一通过 `uv` 调用
 
 以下命令都在仓库根目录执行。
+
+使用便携包不需要上述任何开发工具。它需要 Windows x64、Microsoft Visual C++
+2015–2022 Redistributable (x64)、支持 Vulkan 的显卡和音频输出设备，以及玩家自己解密的
+镜像。详见[打包与候选版本](#打包与候选版本)。
 
 ## 构建
 
@@ -54,12 +61,6 @@ pwsh scripts/build.ps1 -Dll -Rom "<path-to-your-dump.cci>"
 
 标题库内嵌 `overrides/`，因此改动 `overrides/` 后必须加 `-Dll` 重建；改动 `crates/`
 只需要重建宿主。两个产物必须来自同一份源码。
-
-### 测试独立目录
-
-构建宿主和固定版本前端后，运行 `pwsh scripts/stage-preview.ps1`，再从其他工作目录启动副本。
-脚本按明确的清单复制文件到 `dist/` 下的新目录，不复制游戏或生成的标题库。
-副本只用于本地测试，仍需要 C 编译器；对外分发前还须核对二进制依赖的许可声明。
 
 ### 产物新鲜度
 
@@ -121,6 +122,64 @@ pwsh scripts/install-hooks.ps1
 脚本把 `core.hooksPath` 设为 `scripts/hooks`。pre-commit 钩子运行
 `pwsh scripts/check.ps1 -NoTest`，即格式检查、clippy 和解释器符号检查。单次跳过用
 `git commit --no-verify`；停用用 `git config --unset core.hooksPath`。
+
+## 打包与候选版本
+
+便携预览包面向没有开发环境的玩家。包内包含 `mirai-host.exe`、`SDL3.dll`、
+`tools\3dsrecomp.exe`、`overrides\`、文档和许可声明，以及固定在 `tools\toolchain\` 下的
+LLVM-MinGW 工具链，其中包括 `tools\toolchain\bin\clang.exe`。包内不包含游戏文件、ROM、
+密钥、存档或生成的标题库。用户只需安装 Microsoft Visual C++ 2015–2022 Redistributable
+(x64)，并自备解密的镜像。
+
+打包版只从 `tools\toolchain\bin\clang.exe` 取编译器。启动重编译器时，宿主把 `CC` 设为该
+绝对路径，并把 `PATH` 设为只含 `tools\toolchain\bin` 和 Windows 系统目录，因此开发机上的
+编译器不会混入。源码构建仍按 `CC` 或 `PATH` 上的编译器查找。
+
+以下命令在仓库根目录执行，不需要游戏文件。`scripts/build.ps1` 构建宿主，
+`scripts/check.ps1` 运行检查，`tools/3dsrecomp/pin.ps1` 构建固定版本的前端，
+`scripts/prepare-toolchain.ps1` 获取并校验编译器，`scripts/package.ps1` 组装候选包。
+按这个顺序运行：
+
+```pwsh
+pwsh scripts/build.ps1
+pwsh scripts/check.ps1
+pwsh tools/3dsrecomp/pin.ps1
+pwsh scripts/prepare-toolchain.ps1
+pwsh scripts/package.ps1 -Version v0.1.0-preview.1
+```
+
+`scripts/prepare-toolchain.ps1` 下载固定版本的 LLVM-MinGW（UCRT，Windows x64）压缩包，
+核对固定的大小和 SHA-256，默认解压到 `.build/toolchain`。它不会修改已有的目标目录：内容与
+压缩包逐文件一致时直接复用，不一致则报错。压缩包缓存在 `.build/downloads`；`-Destination`
+可指定其他目录，`-ArchivePath` 使用本地压缩包，`-VerifyOnly` 核对已有解压目录。
+
+`scripts/package.ps1` 在 `dist/release` 存在且非空时拒绝运行，避免旧文件混入新候选包。它
+调用 `scripts/stage-preview.ps1`，在 `dist/preview-<id>` 下按允许清单组装目录，并在其中
+加入工具链；随后把第三方许可文本收集到 `licenses/`，写出 ZIP，用
+`scripts/check-package.ps1` 校验，并写校验文件。单独运行 `stage-preview.ps1` 得到的只是
+本地冒烟测试目录，不是发布版本。上面的打包命令会生成：
+
+- `dist/release/project-mirai-dx-recomp-v0.1.0-preview.1-windows-x64.zip`
+- `dist/release/SHA256SUMS.txt`
+
+不要把游戏文件、生成的标题库、本地设置或其他开发文件放进打包目录。`check-package.ps1`
+会拒绝禁用名称、意外文件和内容不一致，并对解压出的宿主、重编译器和编译器做冒烟测试。
+
+### 工作流演练与标签草稿
+
+`.github/workflows/release.yml` 在 `windows-latest` 上执行同样的命令，不使用游戏文件。它
+有两个触发方式：
+
+- **手动演练**：手动运行 `Release` 工作流并输入版本，例如 `v0.1.0-preview.1`。只运行打包
+  作业，把 ZIP 和 `SHA256SUMS.txt` 作为 `release-package-<version>` artifact（产物）上传，
+  保留 14 天，不创建 Release。
+- **标签草稿**：推送 `v*` 标签会运行打包作业，然后用校验过的 ZIP 和 `SHA256SUMS.txt` 创建
+  GitHub **草稿** Release。工作流先核对校验和与标签，再调用
+  `gh release create ... --draft --verify-tag`。草稿要由维护者检查并手动发布后才会公开。
+
+版本必须符合 `vMAJOR.MINOR.PATCH` 或带预发布后缀的同一形式。推送标签前先手动演练工作流。
+本地 `dist/release` 输出、工作流 artifact 和草稿发布都不是已发布的版本；发布公开之前，
+不要把它们写成已发布。
 
 ## 持续集成
 

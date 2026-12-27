@@ -1,0 +1,17 @@
+@{
+    'mirai-host.exe' = 'target/release/mirai-host.exe'
+    'recomplauncher.json' = 'recomplauncher.json'
+    'SDL3.dll' = 'target/release/SDL3.dll'
+    'tools/3dsrecomp.exe' = '.build/tools/3dsrecomp/target/release/3dsrecomp.exe'
+    'overrides/hooks.c' = 'overrides/hooks.c'
+    'LICENSE' = 'LICENSE'
+    'THIRD_PARTY_NOTICES.md' = 'THIRD_PARTY_NOTICES.md'
+    'THIRD_PARTY_NOTICES.zh-CN.md' = 'THIRD_PARTY_NOTICES.zh-CN.md'
+    'docs/user.md' = 'docs/user.md'
+    'docs/user.zh-CN.md' = 'docs/user.zh-CN.md'
+    'README.md' = 'README.md'
+    'README.zh-CN.md' = 'README.zh-CN.md'
+    'CONTRIBUTING.md' = 'CONTRIBUTING.md'
+    'CONTRIBUTING.zh-CN.md' = 'CONTRIBUTING.zh-CN.md'
+    'vendor/zakuro/LICENSE.zakuro' = 'vendor/zakuro/LICENSE.zakuro'
+}

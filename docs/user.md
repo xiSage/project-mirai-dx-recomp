@@ -1,21 +1,41 @@
 # User guide
 
-This guide covers using the current source preview of **Project Mirai DX Recomp**, a native
-Windows host for *Hatsune Miku: Project Mirai Deluxe* (Japanese release). The host runs game code
-that was recompiled ahead of time by 3dsrecomp. It is not a general-purpose 3DS emulator: it
-implements the system services this title uses.
+This guide covers using the current preview of **Project Mirai DX Recomp**, a native Windows host
+for *Hatsune Miku: Project Mirai Deluxe* (Japanese release). It applies to the portable Windows
+x64 preview package and to a source checkout. The host runs game code that was recompiled ahead
+of time by 3dsrecomp. It is not a general-purpose 3DS emulator: it implements the system services
+this title uses.
 
 [简体中文](user.zh-CN.md) · [README](../README.md)
 
+## RecompLauncher
+
+In RecompLauncher, enable Developer tools and use **Add a build** on the extracted
+Windows package, not the source tree. In Easy Setup, choose your decrypted Japanese
+`.cci`, `.cia` or `.cxi`. The first build can take several minutes. Keep the dump
+in place: Play skips the host launcher but still reads the game data from it.
+Render scale and frame rate are available on the game page. Easy Setup keeps
+`config.toml`, `saves/` and `build/` under the launcher's game data folder;
+standalone saves are not imported automatically. Only `saves/` is marked for backup.
+
 ## Status and requirements
 
-- The project is a development preview. The repository contains source code only; no prebuilt
-  binaries are included.
-- Features, settings and file formats may change.
-- The host and launcher never download the recompiler or any game file.
-- To build and run you need Windows x64, the toolchain listed in
-  [CONTRIBUTING.md](../CONTRIBUTING.md), a Vulkan-capable GPU and driver, and an audio output
-  device for sound. The build scripts and the in-launcher recompile flow are written for Windows.
+- The project is a development preview. Features, settings and file formats may change.
+- The portable package is assembled as a release candidate. It is a published release only after
+  it appears on the project's Releases page with a matching `SHA256SUMS.txt`; local output under
+  `dist/release/`, workflow artifacts and draft releases are not public releases.
+- The portable package is for Windows x64 and needs the Microsoft Visual C++ 2015–2022
+  Redistributable (x64), a Vulkan-capable GPU and driver, and an audio output device for sound.
+  It needs no Rust, Visual Studio, Windows SDK, CMake, PowerShell build scripts or separately
+  installed C compiler. It carries its recompiler and compiler, including
+  `tools\toolchain\bin\clang.exe`, and contains no game files, ROM, keys, save data or title
+  library.
+- A source checkout needs the development toolchain listed in
+  [CONTRIBUTING.md](../CONTRIBUTING.md), plus the same GPU, audio and game-file requirements. The
+  build scripts and the in-launcher recompile flow are written for Windows.
+- Neither the host nor the launcher downloads the recompiler or any game file. The portable
+  package supplies the recompiler and compiler; in a source checkout you build the recompiler
+  with `tools/3dsrecomp/pin.ps1` first.
 - You need your own legally obtained, decrypted dump of the Japanese release. See
   [Legal and game files](#legal-and-game-files).
 
@@ -28,7 +48,7 @@ implements the system services this title uses.
 | Platform | Windows x64 |
 | Launcher and settings | Game file selection, background recompiling, game preview, settings page, nine built-in languages and user language files |
 | Display | Single window or two windows, several layout modes, window scaling, fullscreen, sharp/smooth/pixelated filtering, render scale |
-| Video timing | Original cadence by default; optional higher frame-rate mode in window mode for supported screens |
+| Video timing | Original cadence by default; optional higher frame rate across scenes |
 | Audio | Music streams and previews, sound effects and voices through the host's own decoder and mixer; selectable output device and buffer size |
 | Input | Keyboard, gamepad, mouse as touch on the bottom screen, gamepad motion as console tilt |
 | Saves | Original game save data on disk in window mode; optional persistent directory for headless runs |
@@ -38,6 +58,21 @@ The host implements the services the title uses. This is not a statement that ev
 every machine configuration is covered.
 
 ## Building and starting
+
+### Portable package
+
+Extract the whole archive to a folder you can write to and run `mirai-host.exe`; the working
+directory does not matter. Keep the files together: `tools\3dsrecomp.exe`, `tools\toolchain\`
+and `overrides\` must stay beside the host. The package includes the recompiler, `SDL3.dll` and a
+pinned C toolchain under `tools\toolchain\`, including `tools\toolchain\bin\clang.exe`.
+
+No build step or development environment is needed. When the launcher recompiles a dump, the
+portable host gives the recompiler `tools\toolchain\bin\clang.exe` as its compiler and a `PATH`
+containing only `tools\toolchain\bin` and the Windows system folders. It does not use `CC` or a
+compiler from your `PATH`. The Microsoft Visual C++ 2015–2022 Redistributable (x64) must still be
+installed. The package contains no game files or title library.
+
+### From source
 
 Build the host and the title library as described in [CONTRIBUTING.md](../CONTRIBUTING.md). From a
 PowerShell prompt at the repository root:
@@ -64,6 +99,7 @@ the source checkout that contains `tools/3dsrecomp\pin.ps1` and `overrides\`.
 | | Source checkout | Packaged build |
 | --- | --- | --- |
 | Recompiler | `.build\tools\3dsrecomp\target\release\3dsrecomp.exe`, built by `pwsh tools/3dsrecomp/pin.ps1` | `tools\3dsrecomp.exe` beside the host |
+| C compiler | from `CC` when set; otherwise the first of `gcc`, `clang` or `cc` on `PATH` that runs | `tools\toolchain\bin\clang.exe` beside the host; `CC` and the compiler search on `PATH` are not used |
 | Overrides | `overrides\` in the repository | `overrides\` beside the host |
 | Title library | `.build\recomp\000400000014A800\000400000014A800.dll`; if that file is missing, `%APPDATA%\3dsrecomp\000400000014A800.dll` is tried next | `%LOCALAPPDATA%\mirai-dx\cache\<version>\recomp\000400000014A800\000400000014A800.dll` |
 
@@ -82,8 +118,9 @@ from the game's banner and icon once a title library is available.
 1. Click **Choose file and recompile** and select your decrypted Japanese dump. The launcher
    checks the file and starts the recompile in the background; this can take several minutes.
    You can open **Settings** while it runs. Closing the launcher while a recompile is in progress
-   waits for that recompile to finish. The launcher does not download the recompiler; in a
-   source checkout, build it with `pwsh tools/3dsrecomp/pin.ps1` first.
+   waits for that recompile to finish. The launcher does not download the recompiler or compiler:
+   a portable package supplies both, while a source checkout builds the recompiler with
+   `pwsh tools/3dsrecomp/pin.ps1` first.
 2. A rebuilt library replaces the old one only after it has been validated. If the recompile
    fails, the previous working library is kept.
 3. When the build has finished, the launcher remembers the selected file and shows the preview.
@@ -359,11 +396,10 @@ title's original cadence (about 59.83 Hz). When it is enabled, choose **Target f
 
 - The host updates and presents both screens at the higher rate. It does not generate
   interpolated frames; the picture is not smoothed.
-- Higher rates apply to the title screen, the room menus (both pages), song selection and rhythm
-  gameplay. The opening movie, pause screens, results and other screens that have not been
-  adapted keep their original speed.
+- The main loop uses the requested rate without checking menu names. A stalled song clock
+  (for example, during a song pause) restores the original wait until playback advances.
 - Cameras follow the game's animation curves, so hard cuts are sampled at whole frames.
-  Character idle, blinking and action blending in rooms stay on the original cadence, while
+  Character idle, blinking and action blending share the original cadence across scenes, while
   walking, turning, stick-controlled camera speed and menu key repeat follow elapsed time.
 - 90 and 120 are the faster settings; if frames drop or audio crackles, lower the target or the
   render scale.
@@ -410,14 +446,15 @@ next run. `MIRAI_STOP_AT` counts frames presented by the host.
 | `MIRAI_UI_LOG=1` | Launcher and settings events prefixed with `ui:` |
 | `MIRAI_SETTINGS=1` | Open the settings page when the host starts |
 | `MIRAI_ARCHIVE_DIR=<dir>` | Use this save directory in window and headless runs |
-| `MIRAI_INPUT=<file>` | Feed input commands from a script file |
+| `MIRAI_INPUT=<file>` | Run scripted input silently, including windowed runs. Mixing and WAV capture still work. |
 | `MIRAI_STOP_AT=<frame>` | Stop after the given number of presented frames |
-| `MIRAI_NO_AUDIO=1` | Do not open an audio device |
+| `MIRAI_NO_AUDIO=1` | Set for all automated runs, even without an input file. Skips the audio device without changing the player's volume. |
 | `MIRAI_WAV=<file>` | Write the host's stereo mix to a 32728 Hz WAV file |
 | `MIRAI_SOUND_LOG=1` | Log sound events |
 | `MIRAI_FS=1` | Log file-system activity, including reads and writes |
 | `MIRAI_APT_TRACE=1` | Log APT activity and text-input events |
 | `MIRAI_VIDEO_LOG=1` | Log frame-rate switch points |
+| `MIRAI_HEADLESS_FPS=60` | Test high frame rates without a window (60, 90 or 120; unset for original timing) |
 | `MIRAI_LCD=1` | Log screen-buffer updates |
 | `MIRAI_FRAME_LOG=1` | Log frames longer than 25 ms or shorter than 10 ms |
 | `MIRAI_FRAME_LOG_ALL=1` | Log every frame's timing |

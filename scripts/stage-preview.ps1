@@ -1,26 +1,11 @@
 # Assemble a local Windows smoke-test directory. This does not publish a release.
 [CmdletBinding()]
-param()
+param([switch]$PassThru)
 $ErrorActionPreference = 'Stop'
 $root = Split-Path -Parent $PSScriptRoot
-& (Join-Path $PSScriptRoot 'check-build.ps1') -HostOnly
+pwsh -NoProfile -File (Join-Path $PSScriptRoot 'check-build.ps1') -HostOnly | Out-Host
 if ($LASTEXITCODE -ne 0) { throw 'Rebuild the host before staging.' }
-$files = [ordered]@{
-    'mirai-host.exe' = 'target/release/mirai-host.exe'
-    'SDL3.dll' = 'target/release/SDL3.dll'
-    'tools/3dsrecomp.exe' = '.build/tools/3dsrecomp/target/release/3dsrecomp.exe'
-    'overrides/hooks.c' = 'overrides/hooks.c'
-    'LICENSE' = 'LICENSE'
-    'THIRD_PARTY_NOTICES.md' = 'THIRD_PARTY_NOTICES.md'
-    'THIRD_PARTY_NOTICES.zh-CN.md' = 'THIRD_PARTY_NOTICES.zh-CN.md'
-    'docs/user.md' = 'docs/user.md'
-    'docs/user.zh-CN.md' = 'docs/user.zh-CN.md'
-    'README.md' = 'README.md'
-    'README.zh-CN.md' = 'README.zh-CN.md'
-    'CONTRIBUTING.md' = 'CONTRIBUTING.md'
-    'CONTRIBUTING.zh-CN.md' = 'CONTRIBUTING.zh-CN.md'
-    'vendor/zakuro/LICENSE.zakuro' = 'vendor/zakuro/LICENSE.zakuro'
-}
+$files = Import-PowerShellDataFile (Join-Path $PSScriptRoot 'package-files.psd1')
 foreach ($relative in $files.Values) {
     if (-not (Test-Path -LiteralPath (Join-Path $root $relative) -PathType Leaf)) {
         throw "Missing $relative. Build the host and run tools/3dsrecomp/pin.ps1 first."
@@ -37,5 +22,20 @@ foreach ($entry in $files.GetEnumerator()) {
         throw "Failed to verify $dest"
     }
 }
+pwsh -NoProfile -File "$PSScriptRoot/prepare-toolchain.ps1" | Out-Host
+if ($LASTEXITCODE -ne 0) { throw 'Toolchain preparation failed.' }
+# Only ship the x64 C compiler, linker, headers, libraries and their notices.
+# Exclude unrelated utilities, interpreters, debuggers and cross targets.
+$parts = @('LICENSE.TXT', 'include', 'lib/clang', 'x86_64-w64-mingw32/lib', 'x86_64-w64-mingw32/share',
+    'bin/x86_64-w64-windows-gnu.cfg', 'bin/mingw32-common.cfg',
+    'bin/clang.exe', 'bin/clang-23.exe', 'bin/ld.lld.exe', 'bin/libLLVM-23.dll',
+    'bin/libclang-cpp.dll', 'bin/libc++.dll', 'bin/libunwind.dll')
+foreach ($part in $parts) {
+    $dest = Join-Path $stage "tools/toolchain/$part"
+    [void](New-Item -ItemType Directory -Force -Path (Split-Path -Parent $dest))
+    Copy-Item -LiteralPath "$root/.build/toolchain/$part" -Destination $dest -Recurse
+    if (!(Test-Path -LiteralPath $dest)) { throw "Missing $part" }
+}
+if ($PassThru) { return $stage }
 Write-Host "Local test only: $stage"
-Write-Host 'Requires a compatible C compiler. Review all binary dependency licenses before redistribution.'
+Write-Host 'Use package.ps1 for dependency notices and archive validation.'

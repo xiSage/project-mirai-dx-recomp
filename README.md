@@ -9,14 +9,22 @@ general-purpose 3DS emulator: only services this one title uses are implemented.
 
 ## Preview status
 
-This is a development preview. The repository provides source code only; no prebuilt binaries
-are included, so build from source. Features, settings and file formats may change, and this is
-not a finished consumer product.
+This is a development preview. Features, settings and file formats may change, and this is not
+a finished consumer product. You can use a portable Windows x64 preview package or build from
+the source tree. Neither form contains game files, ROMs, decryption keys, save data or generated
+title libraries.
+
+The portable package is assembled as a release candidate. It is a published release only after
+it appears on the project's Releases page with a matching `SHA256SUMS.txt`; local output under
+`dist/release/`, workflow artifacts and draft releases are not public releases.
 
 ## What you need
 
 - Windows x64. The build scripts and the in-launcher recompile flow are written for Windows;
   other platforms are not covered by the scripts.
+- For the portable package, the Microsoft Visual C++ 2015–2022 Redistributable (x64). This is a
+  runtime library, not a development environment, and is not bundled. Building from source
+  instead needs the toolchain listed in [CONTRIBUTING.md](CONTRIBUTING.md).
 - Your own legally obtained, **decrypted** dump of the Japanese release in CCI, 3DS, CIA or CXI
   format. See [Legal and game files](#legal-and-game-files).
 - A Vulkan-capable GPU and driver (the default build uses the Vulkan renderer), and an audio
@@ -42,6 +50,27 @@ correctly on every machine.
 
 ## Quick start
 
+### Portable preview package
+
+The portable package needs no development environment: you do not install Rust, Visual Studio,
+the Windows SDK, CMake, PowerShell build scripts or a separate C compiler. It carries the recompiler
+`tools\3dsrecomp.exe` and a pinned C toolchain under `tools\toolchain\`, including
+`tools\toolchain\bin\clang.exe`. It contains no game files or title library, and the launcher
+does not download them.
+
+Extract the archive to a folder you can write to and run `mirai-host.exe`; keep its files and
+folders together. Click **Choose file and recompile**, pick your decrypted Japanese dump, and
+wait for the background recompile to finish. The launcher remembers the file and shows the game
+preview; then click **Start game**. Later runs reuse the built title library.
+
+The portable host uses only `tools\toolchain\bin\clang.exe` for recompiling. It does not take a
+compiler from `CC` or from `PATH`, and it does not run the source-build scripts. Leave
+`tools\3dsrecomp.exe`, `tools\toolchain\` and the `overrides` folder beside `mirai-host.exe`.
+Generated title libraries go to the per-user cache instead of the repository's `.build` folder.
+The [user guide](docs/user.md#where-the-host-looks-for-files) describes both layouts.
+
+### From source
+
 Prerequisites and full build instructions are in [CONTRIBUTING.md](CONTRIBUTING.md). In short, on
 Windows with Git, PowerShell 7, current stable Rust, the MSVC toolchain, CMake and a C compiler:
 
@@ -63,11 +92,6 @@ In the launcher click **Choose file and recompile**, pick your decrypted Japanes
 for the background recompile to finish. The launcher remembers the file and shows the game preview;
 then click **Start game**. Later runs reuse the built title library. You can also build the library
 from the command line with `pwsh scripts/build.ps1 -Dll -Rom "<path-to-dump>"`.
-
-In a packaged build, keep `tools\3dsrecomp.exe` and the `overrides` folder beside
-`mirai-host.exe`. Generated title libraries then go to the per-user cache instead of the
-repository's `.build` folder. The [user guide](docs/user.md#where-the-host-looks-for-files)
-describes both layouts.
 
 `--play` skips the launcher and starts the game directly. `--headless` runs without a window; it
 is intended for scripted and diagnostic runs.
@@ -104,10 +128,11 @@ switches, command-line options and input-script syntax.
 
 ## Legal and game files
 
-This repository does not contain the game, a ROM, decryption keys, game assets or generated game
-code. To use it you need a copy of the Japanese game that you legally own and your own decrypted
-dump of it; do not download or share dumps. Decrypting a dump is your responsibility and is subject
-to the laws where you live. The project does not provide keys or decryption tools.
+This repository and the portable package do not contain the game, a ROM, decryption keys, game
+assets or generated game code. To use the host you need a copy of the Japanese game that you
+legally own and your own decrypted dump of it; do not download or share dumps. Decrypting a dump
+is your responsibility and is subject to the laws where you live. The project does not provide
+keys or decryption tools.
 
 Original code in this repository is released under the MIT License (see [LICENSE](LICENSE)).
 Vendored and third-party components keep their own licenses; see

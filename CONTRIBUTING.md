@@ -6,6 +6,11 @@ This project hosts code that 3dsrecomp generates from Project Mirai
 Deluxe (Japanese release). The repository does not contain the game, a ROM, or decrypted
 game assets. Original code in this repository is released under the MIT License.
 
+Players do not need this development setup: a portable preview package carries the host,
+recompiler and compiler. See [Packaging and release candidates](#packaging-and-release-candidates)
+for that candidate and its maintainer workflow. This file covers building from source, checks
+and packaging.
+
 ## Requirements
 
 - Windows 10 or 11 (x64), Git, and PowerShell 7 (`pwsh`)
@@ -17,6 +22,11 @@ game assets. Original code in this repository is released under the MIT License.
 - Python 3 through `uv`, only for the optional audio checks
 
 Run the commands below from the repository root.
+
+A portable package needs none of the developer tools above. It needs Windows x64, the
+Microsoft Visual C++ 2015–2022 Redistributable (x64), a Vulkan-capable GPU and audio output,
+and the player's own decrypted dump. See
+[Packaging and release candidates](#packaging-and-release-candidates).
 
 ## Build
 
@@ -58,14 +68,6 @@ the library.
 The title library embeds `overrides/`, so changing `overrides/` requires `-Dll`.
 Changing `crates/` requires only the host build. Both artefacts must come from the same
 tree.
-
-### Test a standalone layout
-
-After building the host and pinned frontend, run `pwsh scripts/stage-preview.ps1`.
-Launch the staged executable from another working directory. The script copies an
-explicit list of files to a new folder under `dist/`, never a game or generated title
-library. This is a local test, not a release: a C compiler is still required, and
-binary dependency notices must be reviewed before distribution.
 
 ### Freshness stamps
 
@@ -130,6 +132,72 @@ pwsh scripts/install-hooks.ps1
 This sets `core.hooksPath` to `scripts/hooks`. The pre-commit hook runs
 `pwsh scripts/check.ps1 -NoTest` (formatting, clippy, and the guardrail). Skip it once
 with `git commit --no-verify`. Disable it with `git config --unset core.hooksPath`.
+
+## Packaging and release candidates
+
+The portable preview package is for players who do not have a development environment. It
+contains `mirai-host.exe`, `SDL3.dll`, `tools\3dsrecomp.exe`, `overrides\`, the documentation and
+license notices, plus a pinned LLVM-MinGW toolchain under `tools\toolchain\` that includes
+`tools\toolchain\bin\clang.exe`. It contains no game files, ROM, keys, save data or generated
+title library. A user installs only the Microsoft Visual C++ 2015–2022 Redistributable (x64)
+and supplies their own decrypted dump.
+
+A packaged build takes its compiler only from `tools\toolchain\bin\clang.exe`. When it starts the
+recompiler, it sets `CC` to that absolute path and a `PATH` containing only
+`tools\toolchain\bin` and the Windows system folders, so a compiler installed on the developer
+machine does not leak in. Source builds keep using `CC` or the compilers found on `PATH`.
+
+The commands below run from the repository root and need no game files. `scripts/build.ps1`
+builds the host, `scripts/check.ps1` runs the checks, `tools/3dsrecomp/pin.ps1` builds the pinned
+frontend, `scripts/prepare-toolchain.ps1` fetches and verifies the compiler, and
+`scripts/package.ps1` assembles the candidate. Run them in this order:
+
+```pwsh
+pwsh scripts/build.ps1
+pwsh scripts/check.ps1
+pwsh tools/3dsrecomp/pin.ps1
+pwsh scripts/prepare-toolchain.ps1
+pwsh scripts/package.ps1 -Version v0.1.0-preview.1
+```
+
+`scripts/prepare-toolchain.ps1` downloads the pinned LLVM-MinGW (UCRT, Windows x64) archive,
+checks its pinned size and SHA-256, and extracts it to `.build/toolchain` by default. It never
+modifies an existing destination: a matching extraction is reused after an exact file-by-file
+check, and a mismatch fails. The archive is cached under `.build/downloads`; `-Destination`
+selects another folder, `-ArchivePath` uses a local archive and `-VerifyOnly` checks an existing
+extraction.
+
+`scripts/package.ps1` refuses to run when `dist/release` exists and is not empty, so old files
+cannot enter a new candidate. It calls `scripts/stage-preview.ps1` to assemble an allow-listed
+directory under `dist/preview-<id>`, adds the toolchain there, collects third-party license
+texts under `licenses/`, writes the ZIP, validates it with `scripts/check-package.ps1` and
+writes the checksum file. `stage-preview.ps1` alone is a local smoke-test layout, not a release.
+The packaging command above produces:
+
+- `dist/release/project-mirai-dx-recomp-v0.1.0-preview.1-windows-x64.zip`
+- `dist/release/SHA256SUMS.txt`
+
+Do not put game files, generated title libraries, local settings or other developer files in a
+staging directory. `check-package.ps1` rejects forbidden names, unexpected files and content
+mismatches, and smoke-tests the extracted host, recompiler and compiler.
+
+### Workflow rehearsal and draft release
+
+`.github/workflows/release.yml` runs the same commands on `windows-latest` without game files.
+It has two triggers:
+
+- **Manual rehearsal**: dispatch the `Release` workflow and enter a version such as
+  `v0.1.0-preview.1`. Only the packaging job runs. It uploads the ZIP and `SHA256SUMS.txt` as
+  the `release-package-<version>` artifact (kept for 14 days) and creates no release.
+- **Tag draft**: pushing a `v*` tag runs the packaging job and then creates a GitHub **draft**
+  release with the verified ZIP and `SHA256SUMS.txt`. The workflow verifies the checksum and tag
+  before calling `gh release create ... --draft --verify-tag`. The draft is not public until a
+  maintainer reviews it and publishes it.
+
+The version must match `vMAJOR.MINOR.PATCH` or that form with a prerelease suffix. Rehearse the
+workflow manually before pushing a tag. Local `dist/release` output, workflow artifacts and
+draft releases are not published releases; do not describe them as released until the release
+is public.
 
 ## Continuous integration
 

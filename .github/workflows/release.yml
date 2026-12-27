@@ -1,0 +1,144 @@
+name: Release
+
+on:
+  push:
+    tags:
+      - 'v*'
+  workflow_dispatch:
+    inputs:
+      version:
+        description: Version to package, such as v0.1.0-preview.1 (manual runs only upload an artifact)
+        required: true
+        type: string
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  package:
+    name: Build and package (no game files)
+    runs-on: windows-latest
+    timeout-minutes: 60
+    outputs:
+      version: ${{ steps.version.outputs.version }}
+    env:
+      CARGO_TERM_COLOR: always
+    steps:
+      - name: Check out the repository
+        uses: actions/checkout@v7
+
+      - name: Install Rust
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          components: rustfmt, clippy, llvm-tools-preview
+
+      - name: Cache Cargo
+        uses: Swatinem/rust-cache@v2
+
+      - name: Cache the portable toolchain archive
+        uses: actions/cache@v6
+        with:
+          path: .build/downloads
+          key: portable-toolchain-${{ hashFiles('scripts/prepare-toolchain.ps1') }}
+
+      - name: Resolve version
+        id: version
+        shell: pwsh
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+          REF_TYPE: ${{ github.ref_type }}
+          TAG_NAME: ${{ github.ref_name }}
+          INPUT_VERSION: ${{ inputs.version }}
+        run: |
+          $ErrorActionPreference = 'Stop'
+          if ($env:EVENT_NAME -eq 'push') {
+            if ($env:REF_TYPE -ne 'tag') { throw 'A push run must come from a version tag.' }
+            $version = $env:TAG_NAME
+          } else {
+            $version = $env:INPUT_VERSION
+          }
+          if ($version -cnotmatch '\Av[0-9]+\.[0-9]+\.[0-9]+(?:-[a-zA-Z0-9-]+(?:\.[a-zA-Z0-9-]+)*)?\z') {
+            throw "Invalid release version '$version'; expected vMAJOR.MINOR.PATCH or vMAJOR.MINOR.PATCH-PRERELEASE."
+          }
+          Write-Host "packaging version $version"
+          "version=$version" | Out-File -LiteralPath $env:GITHUB_OUTPUT -Append -Encoding utf8
+
+      - name: Build the host
+        shell: pwsh
+        run: pwsh -NoProfile -File scripts/build.ps1
+
+      - name: Run game-less checks
+        shell: pwsh
+        run: pwsh -NoProfile -File scripts/check.ps1
+
+      - name: Pin and build 3dsrecomp
+        shell: pwsh
+        run: pwsh -NoProfile -File tools/3dsrecomp/pin.ps1
+
+      - name: Prepare the portable toolchain
+        shell: pwsh
+        run: pwsh -NoProfile -File scripts/prepare-toolchain.ps1
+
+      - name: Package the release candidate
+        shell: pwsh
+        env:
+          VERSION: ${{ steps.version.outputs.version }}
+        run: pwsh -NoProfile -File scripts/package.ps1 -Version $env:VERSION
+
+      - name: Upload the package artifact
+        uses: actions/upload-artifact@v7
+        with:
+          name: release-package-${{ steps.version.outputs.version }}
+          path: |
+            dist/release/*.zip
+            dist/release/SHA256SUMS.txt
+          if-no-files-found: error
+          retention-days: 14
+
+  release:
+    name: Create draft release
+    if: github.event_name == 'push' && github.ref_type == 'tag' && startsWith(github.ref, 'refs/tags/v')
+    needs: package
+    runs-on: windows-latest
+    timeout-minutes: 15
+    permissions:
+      contents: write
+    steps:
+      - name: Download the package artifact
+        uses: actions/download-artifact@v8
+        with:
+          name: release-package-${{ needs.package.outputs.version }}
+          path: release-assets
+
+      - name: Verify checksums and create the draft release
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          TAG_NAME: ${{ github.ref_name }}
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $dir = 'release-assets'
+          $sumsPath = Join-Path $dir 'SHA256SUMS.txt'
+          if (-not (Test-Path -LiteralPath $sumsPath -PathType Leaf)) { throw 'SHA256SUMS.txt is missing from the artifact.' }
+          $lines = @(Get-Content -LiteralPath $sumsPath | Where-Object { $_.Trim() })
+          if ($lines.Count -ne 1) { throw 'SHA256SUMS.txt must list exactly one archive.' }
+          if ($lines[0] -notmatch '^([0-9a-fA-F]{64})\s+\*?(.+)$') { throw "Malformed checksum line: $($lines[0])" }
+          $expected = $Matches[1].ToLowerInvariant()
+          $name = $Matches[2].Trim()
+          $expectedName = "project-mirai-dx-recomp-$($env:TAG_NAME)-windows-x64.zip"
+          if ($name -ne $expectedName) { throw "Unexpected archive name '$name'; expected '$expectedName'." }
+          $archivePath = Join-Path $dir $expectedName
+          if (-not (Test-Path -LiteralPath $archivePath -PathType Leaf)) { throw "The artifact is missing $expectedName." }
+          $actual = (Get-FileHash -LiteralPath $archivePath -Algorithm SHA256).Hash.ToLowerInvariant()
+          if ($actual -ne $expected) { throw "Checksum mismatch for $expectedName." }
+          $expectedFiles = @(@($expectedName, 'SHA256SUMS.txt') | Sort-Object)
+          $actualFiles = @(Get-ChildItem -LiteralPath $dir -File | ForEach-Object { $_.Name } | Sort-Object)
+          if (Compare-Object -ReferenceObject $expectedFiles -DifferenceObject $actualFiles) { throw 'The artifact contains unexpected files.' }
+          $releaseFiles = @($archivePath, $sumsPath)
+          & gh release create $env:TAG_NAME @releaseFiles --draft --verify-tag --title $env:TAG_NAME --generate-notes
+          if ($LASTEXITCODE -ne 0) { throw "gh release create failed with exit code $LASTEXITCODE." }

@@ -99,6 +99,7 @@ if (-not $SkipHost) {
     Write-Host 'building the host'
     & cargo build --release -p mirai-host
     if ($LASTEXITCODE -ne 0) { throw "cargo build exited $LASTEXITCODE" }
+    & (Join-Path $PSScriptRoot 'restore-sdl3.ps1')
     $stamps['host'] = @{
         artifact = 'target\release\mirai-host.exe'
         stamp    = Get-SourceStamp 'host'

@@ -37,6 +37,11 @@ pwsh scripts/build.ps1
 脚本执行 `cargo build --release -p mirai-host`，产物是
 `target\release\mirai-host.exe`。
 
+在 Windows 上，`sdl3-sys` 的构建脚本运行时会把 `SDL3.dll` 复制到 `target\release`。如果
+缓存清理删除了这一层的文件却保留了编译产物，`build.ps1`、`check.ps1` 和
+`stage-preview.ps1` 会先运行 `scripts/restore-sdl3.ps1`，从
+`target\release\build\sdl3-sys` 把 DLL 复制回来，再使用宿主。
+
 ### 标题库
 
 标题库需要你自己合法提取的日版 Project Mirai Deluxe 已解密镜像。游戏文件已被

@@ -37,6 +37,7 @@ try {
     }
     if (-not $NoTest) {
         Invoke-Step 'cargo test (mirai-host, host-ui)' {
+            & (Join-Path $PSScriptRoot 'restore-sdl3.ps1')
             cargo test --release -p mirai-host -p host-ui
         }
     }

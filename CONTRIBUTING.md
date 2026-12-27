@@ -41,6 +41,11 @@ pwsh scripts/build.ps1
 This builds `target\release\mirai-host.exe` with
 `cargo build --release -p mirai-host`.
 
+On Windows, `sdl3-sys` copies `SDL3.dll` into `target\release` when its build script runs.
+If a cached target directory was pruned of files at that level while its build output
+remains, `build.ps1`, `check.ps1` and `stage-preview.ps1` run `scripts/restore-sdl3.ps1`
+to copy the DLL back from `target\release\build\sdl3-sys` before using the host.
+
 ### Title library
 
 The title library needs your own legally obtained, decrypted dump of the Japanese

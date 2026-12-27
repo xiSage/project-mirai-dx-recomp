@@ -5,6 +5,7 @@ $ErrorActionPreference = 'Stop'
 $root = Split-Path -Parent $PSScriptRoot
 pwsh -NoProfile -File (Join-Path $PSScriptRoot 'check-build.ps1') -HostOnly | Out-Host
 if ($LASTEXITCODE -ne 0) { throw 'Rebuild the host before staging.' }
+& (Join-Path $PSScriptRoot 'restore-sdl3.ps1')
 $files = Import-PowerShellDataFile (Join-Path $PSScriptRoot 'package-files.psd1')
 foreach ($relative in $files.Values) {
     if (-not (Test-Path -LiteralPath (Join-Path $root $relative) -PathType Leaf)) {

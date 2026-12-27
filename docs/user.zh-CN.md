@@ -1,35 +1,26 @@
 # 用户指南
 
-本指南说明如何使用 **Project Mirai DX Recomp** 当前预览版，适用于 Windows x64 便携预览包，
-也适用于从源码构建的副本。它是《初音未来：未来计划 豪华版》（日版）的原生 Windows 宿主：
-运行由 3dsrecomp 提前重编译好的游戏代码，不是通用 3DS 模拟器，只实现这款游戏用到的系统服务。
+本指南说明如何使用 **Project Mirai DX Recomp** 已发布的预览版，面向从 Releases 下载的
+Windows x64 便携包。它是《初音未来：未来计划 豪华版》（日版）的原生 Windows 宿主：运行由
+3dsrecomp 提前重编译好的游戏代码，不是通用 3DS 模拟器，只实现这款游戏用到的系统服务。
 
 [English](user.md) · [README](../README.zh-CN.md)
-
-## RecompLauncher
-
-在 RecompLauncher 中启用开发者工具，用 **Add a build** 选择解压后的 Windows 便携包目录，
-不要选择源码目录。在 Easy Setup 中选择自己的日版已解密 `.cci`、`.cia` 或 `.cxi` 文件。
-首次构建可能需要几分钟。请保留原文件，点击 Play 后会跳过宿主启动器，但仍需从原文件读取游戏数据。
-游戏页面可调整渲染倍率和帧率。Easy Setup 将 `config.toml`、`saves/` 和 `build/` 放在启动器的游戏数据目录下，
-不会自动导入独立运行时的存档。只有 `saves/` 标记为需要备份。
 
 ## 状态与运行条件
 
 - 项目处于开发中的预览阶段。功能、设置和文件格式都可能变化。
-- 便携包按候选版本组装。只有出现在项目的 Releases 页面并附带匹配的 `SHA256SUMS.txt` 时，
-  才算已发布版本；`dist/release/` 下的本地输出、工作流 artifact（产物）和草稿发布都不是
-  公开版本。
+- 预览版本发布在项目的
+  [Releases](https://github.com/xiSage/project-mirai-dx-recomp/releases) 页面，每个版本附有
+  Windows x64 压缩包和对应的 `SHA256SUMS.txt`。`dist/release/` 下的构建、工作流 artifact
+  （产物）和草稿发布都不是公开版本。
 - 便携包面向 Windows x64，需要 Microsoft Visual C++ 2015–2022 Redistributable (x64)、
-  支持 Vulkan 的显卡和驱动，以及用来发声的音频输出设备。它不需要 Rust、Visual Studio、
-  Windows SDK、CMake、PowerShell 构建脚本或单独安装的 C 编译器；包内带有重编译器和
-  编译器，包括
-  `tools\toolchain\bin\clang.exe`。包内不包含游戏文件、ROM、密钥、存档或标题库。
-- 从源码构建的副本需要 [CONTRIBUTING.zh-CN.md](../CONTRIBUTING.zh-CN.md) 列出的开发工具链，
-  也需要同样的显卡、音频和游戏文件条件。构建脚本和启动器内的重编译流程按 Windows 编写。
-- 宿主和启动器都不会下载重编译器或任何游戏文件。便携包自带重编译器和编译器；从源码构建时，
-  先用 `tools/3dsrecomp/pin.ps1` 构建重编译器。
+  支持 Vulkan 的显卡和驱动，以及用来发声的音频输出设备。它不需要开发工具链或构建步骤；
+  包内自带重编译器和 C 编译器，包括 `tools\toolchain\bin\clang.exe`，不包含游戏文件、ROM、
+  密钥、存档或标题库。
+- 宿主和启动器都不会下载重编译器或任何游戏文件。便携包自带重编译器和编译器。
 - 需要自己合法取得、已经解密的日版镜像。见[法律与游戏文件](#法律与游戏文件)。
+
+从源码构建宿主的方法见 [CONTRIBUTING.zh-CN.md](../CONTRIBUTING.zh-CN.md)。
 
 ## 支持范围
 
@@ -44,59 +35,41 @@
 | 音频 | 由宿主自己的解码器和混音器播放音乐流与试听、音效和语音；可选输出设备和缓冲大小 |
 | 输入 | 键盘、手柄、鼠标模拟下屏触摸、手柄体感模拟倾斜主机 |
 | 存档 | 窗口模式把原游戏存档写入磁盘；无窗口运行可指定持久存档目录 |
+| 照片 | 游戏相机拍下的照片随存档保存；打开游戏内相册时，导出到 `photos` 文件夹并在资源管理器中打开 |
 | 不支持 | 其他地区版本或其他游戏、加密镜像、实体卡带、在线服务、3DS HOME 菜单和系统小程序 |
 
 宿主实现了这款游戏用到的系统服务，但这不代表每种游戏模式、每种机器配置都能正常工作。
 
-## 构建与启动
+## 开始使用
 
 ### 便携包
 
-把整个压缩包解到你有写入权限的目录，运行 `mirai-host.exe`，当前工作目录不影响启动。要保留
-目录结构：`tools\3dsrecomp.exe`、`tools\toolchain\` 和 `overrides\` 必须留在宿主旁边。包内
-有重编译器、`SDL3.dll`，以及固定在 `tools\toolchain\` 下的 C 工具链，其中包括
+从项目的 [Releases](https://github.com/xiSage/project-mirai-dx-recomp/releases) 页面下载
+Windows x64 压缩包和对应的 `SHA256SUMS.txt`，核对压缩包的 SHA-256 后，把整个压缩包解到你有
+写入权限的目录，运行 `mirai-host.exe`，当前工作目录不影响启动。要保留目录结构：
+`tools\3dsrecomp.exe`、`tools\toolchain\` 和 `overrides\` 必须留在宿主旁边。包内有重编译器、
+`SDL3.dll`，以及固定在 `tools\toolchain\` 下的 C 工具链，其中包括
 `tools\toolchain\bin\clang.exe`。
 
-不需要构建步骤或开发环境。启动器重编译镜像时，便携版宿主把 `tools\toolchain\bin\clang.exe`
-作为编译器传给重编译器，并给重编译器一个只含 `tools\toolchain\bin` 和 Windows 系统目录的
-`PATH`，不使用 `CC`，也不使用用户 `PATH` 里的编译器。机器上仍须安装 Microsoft Visual
-C++ 2015–2022 Redistributable (x64)。包内不包含游戏文件或标题库。
-
-### 从源码构建
-
-按 [CONTRIBUTING.zh-CN.md](../CONTRIBUTING.zh-CN.md) 的说明构建宿主和标题库。在仓库根目录的
-PowerShell 中：
-
-```pwsh
-pwsh scripts/build.ps1                          # 构建宿主
-pwsh tools/3dsrecomp/pin.ps1                    # 首次执行：获取并构建重编译器前端
-.\target\release\mirai-host.exe                 # 打开启动器
-```
-
-也可以不打开启动器，直接构建标题库：
-
-```pwsh
-pwsh scripts/build.ps1 -Dll -Rom "<镜像路径>"
-```
+不需要构建步骤或开发环境。启动器重编译镜像时使用包内的编译器，不使用 `CC`，也不使用
+用户 `PATH` 上的编译器。机器上仍须安装 Microsoft Visual C++ 2015–2022 Redistributable
+(x64)。包内不包含游戏文件或标题库。
 
 ### 文件位置
 
-宿主按 `mirai-host.exe` 所在的位置找文件，不使用当前工作目录。若可执行文件旁边有
-`tools\3dsrecomp.exe` 或 `overrides\`，就按打包好的目录处理。否则，位于
-`<仓库>\target\...` 下、且仓库里有 `tools/3dsrecomp\pin.ps1` 和 `overrides\` 的可执行文件，
-属于源码仓库。
+宿主按 `mirai-host.exe` 所在的位置找文件，不使用当前工作目录。请保持包内目录结构。
 
-| | 源码仓库 | 打包好的目录 |
-| --- | --- | --- |
-| 重编译器 | `.build\tools\3dsrecomp\target\release\3dsrecomp.exe`，由 `pwsh tools/3dsrecomp/pin.ps1` 构建 | 宿主旁边的 `tools\3dsrecomp.exe` |
-| C 编译器 | 设置了 `CC` 时用它；否则依次尝试 `PATH` 上能运行的 `gcc`、`clang`、`cc` | 宿主旁边的 `tools\toolchain\bin\clang.exe`；不使用 `CC`，也不在 `PATH` 上查找编译器 |
-| 覆盖代码 | 仓库里的 `overrides\` | 宿主旁边的 `overrides\` |
-| 标题库 | `.build\recomp\000400000014A800\000400000014A800.dll`；这个文件不存在时，接着尝试 `%APPDATA%\3dsrecomp\000400000014A800.dll` | `%LOCALAPPDATA%\mirai-dx\cache\<版本>\recomp\000400000014A800\000400000014A800.dll` |
+| 项目 | 位置 |
+| --- | --- |
+| 重编译器 | 宿主旁边的 `tools\3dsrecomp.exe` |
+| C 编译器 | 宿主旁边的 `tools\toolchain\bin\clang.exe` |
+| 覆盖代码 | 宿主旁边的 `overrides\` |
+| 标题库 | `%LOCALAPPDATA%\mirai-dx\cache\<版本>\recomp\000400000014A800\000400000014A800.dll` |
 
 `<版本>` 是**关于**页显示的宿主版本。`--lib` 会完全代替上面的标题库查找。
 
-游戏镜像优先取 `--rom`，其次取启动器记住的文件；两者都没有时，源码仓库在仓库里找
-`rom\mirai.cci`，打包好的目录在可执行文件旁边找。
+游戏镜像优先取 `--rom`，其次取启动器记住的文件；两者都没有时，在可执行文件旁边找
+`rom\mirai.cci`。
 
 ### 启动器
 
@@ -106,7 +79,7 @@ pwsh scripts/build.ps1 -Dll -Rom "<镜像路径>"
 1. 点 **Choose file and recompile**（选择文件并重编译），选中自己解密的日版镜像。启动器会
    检查文件并在后台开始重编译，可能需要几分钟。编译期间可以打开 **Settings**（设置）。如果
    编译还没结束就关闭启动器，宿主会等编译完成再退出。启动器不会下载重编译器或编译器：
-   便携包自带二者，从源码构建时先用 `pwsh tools/3dsrecomp/pin.ps1` 构建重编译器。
+   便携包自带二者。
 2. 重编译出的库通过校验后才会替换旧库。编译失败时，原来可用的库会保留。
 3. 编译完成后，启动器会记住选中的文件并显示预览。点 **Start game**（开始游戏）即可开始。
 
@@ -116,7 +89,7 @@ pwsh scripts/build.ps1 -Dll -Rom "<镜像路径>"
 ### 命令行
 
 ```
-mirai-host.exe [--rom <dump>] [--lib <dll>] [--budget <instructions>]
+mirai-host.exe [--rom <dump>] [--lib <dll>] [--prepare] [--budget <instructions>]
                [--slice <instructions>] [--entry <hex>]
                [--window | --play | --headless] [--picture <png>]
                [--config <toml>] [--dump <address>:<bytes>]
@@ -126,6 +99,7 @@ mirai-host.exe [--rom <dump>] [--lib <dll>] [--budget <instructions>]
 | --- | --- |
 | `--rom <dump>` | 指定游戏镜像，优先于启动器记住的路径 |
 | `--lib <dll>` | 使用指定的标题库，不再按常规位置查找 |
+| `--prepare` | 不打开窗口直接构建标题库，必须给出 `--rom` 和 `--lib`，不能与 `--play`、`--window`、`--headless` 或诊断选项一起使用 |
 | `--window` | 打开启动器；和诊断选项一起用时直接以窗口方式运行 |
 | `--play` | 跳过启动器直接开始游戏，使用磁盘上的存档 |
 | `--headless` | 不打开窗口运行。给出诊断选项时会自动启用 |
@@ -315,7 +289,8 @@ language = "zh-Hans"          # 留空表示跟随系统
 
 ## 添加语言
 
-内置文本保存在源码树的 `crates/host-ui/languages` 文件夹里，`en.toml` 是所有键的参考。
+内置语言已经编入宿主。项目仓库的 `crates/host-ui/languages/en.toml` 是所有键的参考
+（[查看 en.toml](https://github.com/xiSage/project-mirai-dx-recomp/blob/main/crates/host-ui/languages/en.toml)）。
 不重新构建也能添加或覆盖语言：
 
 1. 打开**关于**页，记下语言文件目录。它与设置文件在同一目录下的 `languages` 文件夹；不存在
@@ -353,6 +328,13 @@ language = "zh-Hans"          # 留空表示跟随系统
 从全新的存档开始时，需要输入非空的玩家名、选择搭档和房间，并等游戏写完第一份存档后再退出。
 保存通过游戏自己的菜单完成。
 
+### 照片
+
+游戏内相册是宿主不负责绘制的系统小程序。从游戏里打开相册时，宿主会把存档目录中游戏相机
+保存的照片复制到该目录下的 `photos` 文件夹，并在资源管理器中打开这个文件夹。导出的文件名
+由相册卷号和文件名组成，例如 `100NIN03-HNI_0002.JPG`；已经导出的照片不会被覆盖。原文件
+仍留在存档目录里。无窗口运行不会导出照片，也不会打开文件夹。
+
 ## 高帧率与渲染倍率
 
 **Variable frame rate**（`[video] variable_fps`）默认关闭，此时保持标题的原始节奏（约
@@ -386,12 +368,17 @@ language = "zh-Hans"          # 留空表示跟随系统
 推进。
 
 ```pwsh
-# 使用独立存档目录做一次不吃实时节奏的脚本运行
-$env:MIRAI_INPUT = 'scripts/audio-cases/title.txt'
+# 写一份简短的输入脚本，再用独立存档目录运行，不按实时节奏
+@'
+at 30 press A
+at 36 release
+'@ | Set-Content "$env:TEMP\mirai-input.txt"
+
+$env:MIRAI_INPUT = "$env:TEMP\mirai-input.txt"
 $env:MIRAI_STOP_AT = '2600'
 $env:MIRAI_ARCHIVE_DIR = "$env:TEMP\mirai-test-save"
 $env:MIRAI_NO_AUDIO = '1'
-.\target\release\mirai-host.exe --headless
+.\mirai-host.exe --headless
 ```
 
 环境变量只对当前 PowerShell 会话有效，下一次运行前要重新设置或清除。`MIRAI_STOP_AT` 统计
@@ -465,9 +452,6 @@ at 906 release
 从切换点起的帧数差要分别乘以 1.5 或 2；回到保持原始速度的画面后要重新换算。同一个帧号在
 90 或 120 帧下对应的游戏时间与 60 帧时不同，所以按一种帧率编写的脚本换到另一种帧率运行，
 命令触发的时刻也会不同。
-
-源码树里的 `scripts/audio-cases/title.txt` 和 `scripts/audio-cases/player-roundtrip.txt`
-是可以参考的小例子。
 
 ## 法律与游戏文件
 

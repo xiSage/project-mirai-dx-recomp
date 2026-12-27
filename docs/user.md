@@ -1,43 +1,31 @@
 # User guide
 
-This guide covers using the current preview of **Project Mirai DX Recomp**, a native Windows host
-for *Hatsune Miku: Project Mirai Deluxe* (Japanese release). It applies to the portable Windows
-x64 preview package and to a source checkout. The host runs game code that was recompiled ahead
-of time by 3dsrecomp. It is not a general-purpose 3DS emulator: it implements the system services
-this title uses.
+This guide covers using the released preview of **Project Mirai DX Recomp**, a native Windows host
+for *Hatsune Miku: Project Mirai Deluxe* (Japanese release). It is written for the portable Windows
+x64 package from the Releases page. The host runs game code that was recompiled ahead of time by
+3dsrecomp. It is not a general-purpose 3DS emulator: it implements the system services this title
+uses.
 
 [简体中文](user.zh-CN.md) · [README](../README.md)
-
-## RecompLauncher
-
-In RecompLauncher, enable Developer tools and use **Add a build** on the extracted
-Windows package, not the source tree. In Easy Setup, choose your decrypted Japanese
-`.cci`, `.cia` or `.cxi`. The first build can take several minutes. Keep the dump
-in place: Play skips the host launcher but still reads the game data from it.
-Render scale and frame rate are available on the game page. Easy Setup keeps
-`config.toml`, `saves/` and `build/` under the launcher's game data folder;
-standalone saves are not imported automatically. Only `saves/` is marked for backup.
 
 ## Status and requirements
 
 - The project is a development preview. Features, settings and file formats may change.
-- The portable package is assembled as a release candidate. It is a published release only after
-  it appears on the project's Releases page with a matching `SHA256SUMS.txt`; local output under
-  `dist/release/`, workflow artifacts and draft releases are not public releases.
+- Preview releases are published on the project's
+  [Releases](https://github.com/xiSage/project-mirai-dx-recomp/releases) page, each with its
+  Windows x64 archive and `SHA256SUMS.txt`. Builds under `dist/release/`, workflow artifacts and
+  draft releases are not public releases.
 - The portable package is for Windows x64 and needs the Microsoft Visual C++ 2015–2022
   Redistributable (x64), a Vulkan-capable GPU and driver, and an audio output device for sound.
-  It needs no Rust, Visual Studio, Windows SDK, CMake, PowerShell build scripts or separately
-  installed C compiler. It carries its recompiler and compiler, including
-  `tools\toolchain\bin\clang.exe`, and contains no game files, ROM, keys, save data or title
-  library.
-- A source checkout needs the development toolchain listed in
-  [CONTRIBUTING.md](../CONTRIBUTING.md), plus the same GPU, audio and game-file requirements. The
-  build scripts and the in-launcher recompile flow are written for Windows.
+  It needs no development toolchain or build step. It carries its recompiler and C compiler,
+  including `tools\toolchain\bin\clang.exe`, and contains no game files, ROM, keys, save data or
+  title library.
 - Neither the host nor the launcher downloads the recompiler or any game file. The portable
-  package supplies the recompiler and compiler; in a source checkout you build the recompiler
-  with `tools/3dsrecomp/pin.ps1` first.
+  package supplies the recompiler and compiler.
 - You need your own legally obtained, decrypted dump of the Japanese release. See
   [Legal and game files](#legal-and-game-files).
+
+Building the host from source is covered in [CONTRIBUTING.md](../CONTRIBUTING.md).
 
 ## Supported scope
 
@@ -52,63 +40,46 @@ standalone saves are not imported automatically. Only `saves/` is marked for bac
 | Audio | Music streams and previews, sound effects and voices through the host's own decoder and mixer; selectable output device and buffer size |
 | Input | Keyboard, gamepad, mouse as touch on the bottom screen, gamepad motion as console tilt |
 | Saves | Original game save data on disk in window mode; optional persistent directory for headless runs |
+| Photos | Camera pictures saved with the archive; opening the in-game album exports them to a `photos` folder and opens it in Explorer |
 | Not supported | Other regions or other games, encrypted dumps, physical cartridges, online services, the 3DS HOME menu and system applets |
 
 The host implements the services the title uses. This is not a statement that every game mode or
 every machine configuration is covered.
 
-## Building and starting
+## Getting started
 
 ### Portable package
 
-Extract the whole archive to a folder you can write to and run `mirai-host.exe`; the working
-directory does not matter. Keep the files together: `tools\3dsrecomp.exe`, `tools\toolchain\`
-and `overrides\` must stay beside the host. The package includes the recompiler, `SDL3.dll` and a
-pinned C toolchain under `tools\toolchain\`, including `tools\toolchain\bin\clang.exe`.
+Download the Windows x64 archive and its `SHA256SUMS.txt` from the project's
+[Releases](https://github.com/xiSage/project-mirai-dx-recomp/releases) page, check the archive's
+SHA-256 against `SHA256SUMS.txt`, then extract the whole archive to a folder you can write to and
+run `mirai-host.exe`; the working directory does not matter. Keep the files together:
+`tools\3dsrecomp.exe`, `tools\toolchain\` and `overrides\` must stay beside the host. The package
+includes the recompiler, `SDL3.dll` and a pinned C toolchain under `tools\toolchain\`, including
+`tools\toolchain\bin\clang.exe`.
 
-No build step or development environment is needed. When the launcher recompiles a dump, the
-portable host gives the recompiler `tools\toolchain\bin\clang.exe` as its compiler and a `PATH`
-containing only `tools\toolchain\bin` and the Windows system folders. It does not use `CC` or a
-compiler from your `PATH`. The Microsoft Visual C++ 2015–2022 Redistributable (x64) must still be
-installed. The package contains no game files or title library.
-
-### From source
-
-Build the host and the title library as described in [CONTRIBUTING.md](../CONTRIBUTING.md). From a
-PowerShell prompt at the repository root:
-
-```pwsh
-pwsh scripts/build.ps1                          # build the host
-pwsh tools/3dsrecomp/pin.ps1                    # once: fetch and build the recompiler frontend
-.\target\release\mirai-host.exe                 # open the launcher
-```
-
-You can also build the title library without opening the launcher:
-
-```pwsh
-pwsh scripts/build.ps1 -Dll -Rom "<path-to-your-dump>"
-```
+No build step or development environment is needed. When the launcher recompiles a dump, the host
+uses its bundled compiler and does not use `CC` or a compiler from `PATH`. The Microsoft Visual
+C++ 2015–2022 Redistributable (x64) must still be installed. The package contains no game files
+or title library.
 
 ### Where the host looks for files
 
-The host locates its files relative to `mirai-host.exe`; the working directory is not used. A
-directory that contains `tools\3dsrecomp.exe` or `overrides\` beside the host executable is
-treated as a packaged build. Otherwise an executable under `<repository>\target\...` belongs to
-the source checkout that contains `tools/3dsrecomp\pin.ps1` and `overrides\`.
+The host locates its files relative to `mirai-host.exe`; the working directory is not used. Keep
+the package layout intact.
 
-| | Source checkout | Packaged build |
-| --- | --- | --- |
-| Recompiler | `.build\tools\3dsrecomp\target\release\3dsrecomp.exe`, built by `pwsh tools/3dsrecomp/pin.ps1` | `tools\3dsrecomp.exe` beside the host |
-| C compiler | from `CC` when set; otherwise the first of `gcc`, `clang` or `cc` on `PATH` that runs | `tools\toolchain\bin\clang.exe` beside the host; `CC` and the compiler search on `PATH` are not used |
-| Overrides | `overrides\` in the repository | `overrides\` beside the host |
-| Title library | `.build\recomp\000400000014A800\000400000014A800.dll`; if that file is missing, `%APPDATA%\3dsrecomp\000400000014A800.dll` is tried next | `%LOCALAPPDATA%\mirai-dx\cache\<version>\recomp\000400000014A800\000400000014A800.dll` |
+| Item | Location |
+| --- | --- |
+| Recompiler | `tools\3dsrecomp.exe` beside the host |
+| C compiler | `tools\toolchain\bin\clang.exe` beside the host |
+| Overrides | `overrides\` beside the host |
+| Title library | `%LOCALAPPDATA%\mirai-dx\cache\<version>\recomp\000400000014A800\000400000014A800.dll` |
 
 `<version>` is the host version shown on the About page. `--lib` replaces the title library
 lookup entirely.
 
 The game dump comes from `--rom` when given, then from the file saved by the launcher; without
-either, the host looks for `rom\mirai.cci` in the repository (source checkout) or beside the
-executable (packaged build).
+either, the host looks for `rom\mirai.cci` beside the executable.
 
 ### The launcher
 
@@ -119,8 +90,7 @@ from the game's banner and icon once a title library is available.
    checks the file and starts the recompile in the background; this can take several minutes.
    You can open **Settings** while it runs. Closing the launcher while a recompile is in progress
    waits for that recompile to finish. The launcher does not download the recompiler or compiler:
-   a portable package supplies both, while a source checkout builds the recompiler with
-   `pwsh tools/3dsrecomp/pin.ps1` first.
+   the portable package supplies both.
 2. A rebuilt library replaces the old one only after it has been validated. If the recompile
    fails, the previous working library is kept.
 3. When the build has finished, the launcher remembers the selected file and shows the preview.
@@ -132,7 +102,7 @@ the launcher window and uses the window layout from the settings.
 ### Command line
 
 ```
-mirai-host.exe [--rom <dump>] [--lib <dll>] [--budget <instructions>]
+mirai-host.exe [--rom <dump>] [--lib <dll>] [--prepare] [--budget <instructions>]
                [--slice <instructions>] [--entry <hex>]
                [--window | --play | --headless] [--picture <png>]
                [--config <toml>] [--dump <address>:<bytes>]
@@ -142,6 +112,7 @@ mirai-host.exe [--rom <dump>] [--lib <dll>] [--budget <instructions>]
 | --- | --- |
 | `--rom <dump>` | Game dump to use. Takes priority over the path saved by the launcher. |
 | `--lib <dll>` | Use this recompiled title library instead of searching the usual places. |
+| `--prepare` | Build the title library without a window. Requires `--rom` and `--lib`; cannot be combined with `--play`, `--window`, `--headless` or diagnostic options. |
 | `--window` | Open the launcher, or with diagnostic options run the window directly. |
 | `--play` | Skip the launcher and start the game immediately, using on-disk saves. |
 | `--headless` | Run without a window. Diagnostic options select this automatically. |
@@ -344,9 +315,10 @@ language = "zh-Hans"          # empty means follow the system locale
 
 ## Adding a language
 
-Built-in strings live in the host UI's `languages` folder in the source tree
-(`crates/host-ui/languages`; `en.toml` is the reference for keys). To add or override a language
-without rebuilding:
+Built-in languages are compiled into the host. `crates/host-ui/languages/en.toml` in the project
+repository is the reference for keys
+([view en.toml](https://github.com/xiSage/project-mirai-dx-recomp/blob/main/crates/host-ui/languages/en.toml)).
+To add or override a language without rebuilding:
 
 1. Open the **About** page and note the language files folder, which is the `languages` folder
    next to the settings file. It is created if it does not exist.
@@ -388,6 +360,14 @@ When starting from fresh save data, enter a non-empty player name, choose a part
 and wait for the game to finish writing its first save before quitting. Saving happens through
 the game's own menus.
 
+### Photos
+
+The in-game photo album is a library applet that the host does not draw. When you open the album
+from the game, the host copies the camera pictures kept in the save folder to its `photos` folder
+and opens that folder in Explorer. Exported pictures are named by roll and file, for example
+`100NIN03-HNI_0002.JPG`; pictures that were already exported are not overwritten. The originals
+stay in the save folder. Headless runs do not export pictures or open the folder.
+
 ## High frame rate and render scale
 
 The **Variable frame rate** option (`[video] variable_fps`) is off by default, which keeps the
@@ -427,12 +407,17 @@ way is faster and higher-pitched than normal. Set `MIRAI_PACE=1` to pace a headl
 original cadence (about 59.83 Hz). Windowed runs are paced automatically.
 
 ```pwsh
-# Script a short run with a separate save folder, no real-time pacing
-$env:MIRAI_INPUT = 'scripts/audio-cases/title.txt'
+# Write a short input script, then run with a separate save folder and no real-time pacing
+@'
+at 30 press A
+at 36 release
+'@ | Set-Content "$env:TEMP\mirai-input.txt"
+
+$env:MIRAI_INPUT = "$env:TEMP\mirai-input.txt"
 $env:MIRAI_STOP_AT = '2600'
 $env:MIRAI_ARCHIVE_DIR = "$env:TEMP\mirai-test-save"
 $env:MIRAI_NO_AUDIO = '1'
-.\target\release\mirai-host.exe --headless
+.\mirai-host.exe --headless
 ```
 
 Environment variables apply to the current PowerShell session; set or remove them before the
@@ -509,9 +494,6 @@ original cadence. At 90 or 120, scale frame differences from a switch point by 1
 respectively; recalculate after returning to a screen that keeps the original speed. The same
 frame number therefore refers to a different amount of game time at 90 or 120 than at 60, so a
 script written for one rate may fire its commands at different moments when run at another.
-
-`scripts/audio-cases/title.txt` and `scripts/audio-cases/player-roundtrip.txt` in the source tree
-are small examples to start from.
 
 ## Legal and game files
 

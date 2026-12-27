@@ -1,0 +1,59 @@
+{
+  "$schema": "https://recomplauncher.com/schema/recomplauncher.json",
+  "format": 1,
+  "repo": "xiSage/project-mirai-dx-recomp",
+  "name": "Project Mirai DX Recomp",
+  "inputs": [
+    {
+      "id": "game",
+      "role": "game",
+      "label": "Your decrypted Japanese Project Mirai Deluxe dump (.cci, .cia or .cxi)",
+      "formats": [{ "type": "file", "extensions": ["cci", "cia", "cxi"] }],
+      "check": { "ids": ["000400000014A800"] }
+    }
+  ],
+  "prepare": {
+    "program": ["mirai-host.exe"],
+    "label": "Build the game library from your dump (several minutes)",
+    "args": ["--prepare", "--rom", "{input:game}", "--lib", "{data}/build/000400000014A800.dll"],
+    "done": ["{data}/build/000400000014A800.dll"]
+  },
+  "start": {
+    "program": ["mirai-host.exe"],
+    "opens": "game",
+    "args": ["--play", "--rom", "{input:game}", "--lib", "{data}/build/000400000014A800.dll", "--config", "{data}/config.toml"],
+    "env": { "MIRAI_ARCHIVE_DIR": "{data}/saves" }
+  },
+  "saves": ["{data}/saves"],
+  "config": [{ "id": "main", "format": "toml", "file": [{ "path": "{data}/config.toml" }] }],
+  "settings": [
+    {
+      "id": "resolution",
+      "label": "Render scale",
+      "choices": [
+        { "label": "1x", "set": { "video/render_scale": "1" } },
+        { "label": "2x", "set": { "video/render_scale": "2" } },
+        { "label": "3x", "set": { "video/render_scale": "3" } },
+        { "label": "4x", "set": { "video/render_scale": "4" } },
+        { "label": "5x", "set": { "video/render_scale": "5" } },
+        { "label": "6x", "set": { "video/render_scale": "6" } },
+        { "label": "7x", "set": { "video/render_scale": "7" } },
+        { "label": "8x", "set": { "video/render_scale": "8" } }
+      ],
+      "defaults": { "video/render_scale": "1" }
+    },
+    {
+      "id": "fps",
+      "label": "Frame rate",
+      "help": "Higher targets affect supported scenes and rhythm gameplay.",
+      "choices": [
+        { "label": "Original", "set": { "video/variable_fps": "false" } },
+        { "label": "60 FPS", "set": { "video/variable_fps": "true", "video/target_fps": "60" } },
+        { "label": "90 FPS", "set": { "video/variable_fps": "true", "video/target_fps": "90" } },
+        { "label": "120 FPS", "set": { "video/variable_fps": "true", "video/target_fps": "120" } }
+      ],
+      "defaults": { "video/variable_fps": "false", "video/target_fps": "60" }
+    }
+  ],
+  "system": { "windows": { "version": "10", "minimum": { "gpu": "Vulkan-capable GPU" } } }
+}

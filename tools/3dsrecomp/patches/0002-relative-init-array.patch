@@ -1,0 +1,81 @@
+diff --git a/src/image.rs b/src/image.rs
+index d3b149b..cd1079e 100644
+--- a/src/image.rs
++++ b/src/image.rs
+@@ -37,6 +37,29 @@ impl Segment {
+         Some(u16::from_le_bytes(bytes.try_into().unwrap()))
+     }
+ 
++    /// addrs in a run of 4+ words whose value added to the word's own addr lands in code
++    /// RVCT's relative init array points at funcs that way, the ctors behind it are found
++    /// by nothing else, w/ the odd bit a Thumb func keeps
++    pub fn relative_pointers(&self, text: &Segment) -> Vec<u32> {
++        let mut pointers = Vec::new();
++        let mut run = Vec::new();
++        for (address, value) in self.words() {
++            let target = address.wrapping_add(value);
++            if text.contains(target & !1) {
++                run.push(target);
++                continue;
++            }
++            if run.len() >= 4 {
++                pointers.append(&mut run);
++            }
++            run.clear();
++        }
++        if run.len() >= 4 {
++            pointers.append(&mut run);
++        }
++        pointers
++    }
++
+     /// every aligned word in the segment w/ its addr
+     pub fn words(&self) -> impl Iterator<Item = (u32, u32)> + '_ {
+         self.bytes
+@@ -92,7 +115,11 @@ impl Image {
+             .flat_map(Segment::words)
+             .filter(|&(_, value)| self.text.contains(value & !1))
+             .map(|(_, value)| (value, Source::Pointer));
+-        let seeds = entry.chain(exports).chain(imported).chain(pointers).collect();
++        let relatives = [&self.rodata, &self.data]
++            .into_iter()
++            .flat_map(|segment| segment.relative_pointers(&self.text))
++            .map(|target| (target, Source::Pointer));
++        let seeds = entry.chain(exports).chain(imported).chain(pointers).chain(relatives).collect();
+         Program { text: self.text, seeds, slots: None }
+     }
+ }
+@@ -122,4 +149,33 @@ mod tests {
+         assert_eq!(analysis.functions[&(BASE + 8)].source, Source::Pointer);
+         assert_eq!(analysis.functions[&(BASE + 4)].mode, Mode::Thumb);
+     }
++
++    /// the toolchain's relative init array: each word is the func's addr minus its own
++    #[test]
++    fn relative_init_arrays_become_functions() {
++        let table = 0x0020_0000;
++        let image = Image {
++            entry: BASE,
++            text: segment(
++                BASE,
++                &[0xE12F_FF1E, 0xE12F_FF1E, 0x4770_2001, 0xE12F_FF1E, 0xE12F_FF1E, 0xE12F_FF1E],
++            ),
++            rodata: segment(
++                table,
++                &[
++                    (BASE + 9).wrapping_sub(table),
++                    (BASE + 0xC).wrapping_sub(table + 4),
++                    (BASE + 0x10).wrapping_sub(table + 8),
++                    (BASE + 0x14).wrapping_sub(table + 0xC),
++                ],
++            ),
++            data: segment(0x0030_0000, &[12345]),
++        };
++        let program = image.into_program(&[], &[]);
++        let analysis = discover::analyze(&program);
++        assert_eq!(analysis.functions[&(BASE + 8)].mode, Mode::Thumb);
++        assert_eq!(analysis.functions[&(BASE + 0x10)].source, Source::Pointer);
++        assert_eq!(analysis.functions[&(BASE + 0x14)].source, Source::Pointer);
++    }
+ }
++

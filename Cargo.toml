@@ -1,0 +1,39 @@
+# The runtime this project owns: a host for 3dsrecomp-generated code.
+#
+# `vendor/zakuro` keeps its own workspace (it is a fork with its own upstream pin);
+# it is reached from here through path dependencies, never as a workspace member.
+[workspace]
+resolver = "2"
+members = ["crates/ctr-rom", "crates/core-link", "crates/host", "crates/host-ui", "crates/title-mirai"]
+# vendored packages are path dependencies, not members: they keep their own manifests
+# and their own upstream pin
+exclude = ["vendor"]
+
+[workspace.package]
+version = "0.1.0"
+edition = "2021"
+rust-version = "1.88"
+
+[workspace.dependencies]
+ctr-rom = { path = "crates/ctr-rom" }
+title-mirai = { path = "crates/title-mirai" }
+# The vendored oracle's kernel/memory/services, reached from here thru its own workspace (see
+# vendor/zakuro). No interpreter by default: a product that links it asks for `interp` if it wants one.
+zakuro-core = { path = "vendor/zakuro/crates/zakuro-core", default-features = false }
+# The interpreter the host bridges discovery gaps with, and the core state it runs on.
+# Both are the vendored fork's own crates, reached the same way.
+zakuro-cpu = { path = "vendor/zakuro/crates/zakuro-cpu" }
+zakuro-interp = { path = "vendor/zakuro/crates/zakuro-interp" }
+# The PICA200 the title's GX command lists are decoded by. Software renderer only here:
+# the window backends (opengl, vulkan) and the shader JIT are features a product asks for.
+zakuro-gpu = { path = "vendor/zakuro/crates/zakuro-gpu", default-features = false }
+# screencaps, the only way a headless run shows what a frame looks like
+png = "0.18"
+# The generated code's interface, aligned with the patched frontend
+# (see THIRD_PARTY_NOTICES.md). Not a workspace member on purpose.
+recomp-abi = { path = "vendor/recomp-abi" }
+# the settings interface: egui, a neutral frame, no GPU and no SDL types
+host-ui = { path = "crates/host-ui" }
+
+[profile.release]
+debug = 1

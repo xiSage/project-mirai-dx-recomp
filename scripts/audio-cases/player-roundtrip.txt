@@ -1,0 +1,73 @@
+at 1900 touch 160 120
+at 1930 untouch
+at 14200 touch 160 120
+at 14230 untouch
+at 14460 press A
+at 14480 release
+at 14800 text MIKU
+at 14810 enter
+at 15700 press B
+at 15720 release
+at 16150 press B
+at 16170 release
+at 16600 press B
+at 16620 release
+at 17050 press B
+at 17070 release
+at 17500 press B
+at 17520 release
+at 17950 press B
+at 17970 release
+at 18400 press B
+at 18420 release
+at 18850 press B
+at 18870 release
+at 20900 touch 55 80
+at 20940 untouch
+at 21400 press A
+at 21420 release
+at 24000 press A
+at 24020 release
+at 25000 touch 287 72
+at 25040 untouch
+at 25400 press X
+at 25420 release
+at 25800 press X
+at 25820 release
+at 26200 press A
+at 26220 release
+at 27000 press R
+at 27020 release
+at 27400 press R
+at 27420 release
+at 27800 press R
+at 27820 release
+at 28400 press B
+at 28420 release
+at 28800 press A
+at 28820 release
+at 30000 press B
+at 30020 release
+at 31500 press L
+at 31600 press X
+at 31620 release
+at 32200 touch 110 120
+at 32240 untouch
+at 32600 press A
+at 32620 release
+at 33200 touch 65 175
+at 33220 untouch
+at 34000 touch 65 175
+at 34020 untouch
+at 34600 press B
+at 34620 release
+at 35200 press B
+at 35220 release
+at 35800 touch 160 200
+at 35840 untouch
+at 36200 press down
+at 36220 release
+at 36400 touch 160 200
+at 36440 untouch
+at 36600 press right
+at 36620 release

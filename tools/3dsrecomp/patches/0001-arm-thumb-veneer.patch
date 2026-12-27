@@ -1,0 +1,44 @@
+diff --git a/src/discover.rs b/src/discover.rs
+index 747d780..f94f407 100644
+--- a/src/discover.rs
++++ b/src/discover.rs
+@@ -518,6 +518,17 @@ impl Discovery<'_> {
+                 code.insert(address);
+                 let conditional = instruction.is_conditional();
+ 
++                // add ip, pc, #1; bx ip is the ARM to Thumb veneer the toolchain puts before a
++                // Thumb function an ARM caller reaches thru a pointer. the branch itself is
++                // indirect, so the Thumb body it lands on is never found unless the pair is read
++                if mode == Mode::Arm && matches!(instruction.flow, Flow::BranchRegister { register: 12, .. }) {
++                    if let Some(previous) = address.checked_sub(4) {
++                        if self.text.read32(previous) == Some(0xE28F_C001) {
++                            self.call(previous.wrapping_add(8), Mode::Thumb);
++                        }
++                    }
++                }
++
+                 let returns = matches!(
+                     instruction.flow,
+                     Flow::Branch { link: true, .. }
+@@ -765,6 +776,21 @@ mod tests {
+         assert_eq!(thumb.instructions, [BASE + 8, BASE + 10]);
+     }
+ 
++    /// the toolchain's ARM to Thumb veneer branches indirect, so the Thumb body after it is
++    /// only found by reading the add as a target
++    #[test]
++    fn an_arm_to_thumb_veneer_leads_into_its_thumb_body() {
++        let analysis = analyze_words(&[
++            0xE28F_C001, // add ip, pc, #1, so ip is BASE + 9
++            0xE12F_FF1C, // bx ip
++            0x0000_4770, // bx lr, in Thumb at BASE + 8
++        ]);
++        let thumb = &analysis.functions[&(BASE + 8)];
++        assert_eq!(thumb.mode, Mode::Thumb);
++        assert_eq!(thumb.source, Source::Call);
++        assert_eq!(thumb.instructions, [BASE + 8]);
++    }
++
+     #[test]
+     fn pointer_seeds_become_functions() {
+         let mut program = program(&[0xE12F_FF1E, 0x4770_4770, 0xE12F_FF1E]);

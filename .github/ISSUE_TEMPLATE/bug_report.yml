@@ -1,0 +1,78 @@
+name: Bug report
+description: Report a problem with building, running, or using the host.
+title: "[Bug]: "
+labels: ["bug"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Thanks for reporting a problem.
+
+        Do not attach ROMs, decrypted game dumps, keys, or extracted game assets.
+        Remove personal paths and account names from logs before posting.
+
+  - type: textarea
+    id: summary
+    attributes:
+      label: What happened?
+      description: Describe the problem and what you expected to happen instead.
+    validations:
+      required: true
+
+  - type: textarea
+    id: reproduction
+    attributes:
+      label: Steps to reproduce
+      description: Commands, configuration, or in-game actions that trigger the problem.
+      placeholder: |
+        1. Run `pwsh scripts/build.ps1`
+        2. ...
+      render: markdown
+    validations:
+      required: true
+
+  - type: dropdown
+    id: component
+    attributes:
+      label: Component
+      options:
+        - Build scripts
+        - Host runtime
+        - Settings UI
+        - Audio
+        - Rendering or window
+        - Other
+    validations:
+      required: true
+
+  - type: textarea
+    id: environment
+    attributes:
+      label: Environment
+      description: Windows version, Rust version, GPU and driver, and whether you built the host only or also the title library.
+      placeholder: |
+        Windows version:
+        rustc --version output:
+        GPU and driver:
+        Built: host only / host and title library
+    validations:
+      required: true
+
+  - type: textarea
+    id: logs
+    attributes:
+      label: Logs or other evidence
+      description: Paste relevant output or screenshots. Remove personal paths and game files.
+      render: text
+    validations:
+      required: false
+
+  - type: checkboxes
+    id: checks
+    attributes:
+      label: Before submitting
+      options:
+        - label: I searched existing issues and did not find a duplicate.
+          required: true
+        - label: I have not included any game files, ROMs, keys, or other copyrighted material.
+          required: true

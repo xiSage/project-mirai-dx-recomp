@@ -1,0 +1,8 @@
+[package]
+name = "title-mirai"
+description = "Constants for the one title this runtime is for: Project Mirai Deluxe (JP)"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+
+[dependencies]

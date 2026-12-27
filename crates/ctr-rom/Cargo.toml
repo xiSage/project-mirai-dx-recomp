@@ -1,0 +1,8 @@
+[package]
+name = "ctr-rom"
+description = "Reads a decrypted 3DS dump for what the host needs (exe segments, exheader, RomFS)"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+
+[dependencies]

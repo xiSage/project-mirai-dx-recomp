@@ -1,0 +1,15 @@
+[package]
+name = "host-ui"
+description = "The host's settings interface: egui in, a neutral frame of triangles and textures out"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+
+[dependencies]
+# `default_fonts` is off by default: without it a Context has no font at all
+egui = { version = "0.38.0", features = ["default_fonts"] }
+# characters the bundled fonts lack get one of the system's own, on demand
+egui_system_font_provider = "0.38.0"
+# language files are TOML, like the host's own config
+serde = { version = "1.0.229", features = ["derive"] }
+toml = "1.2.3"

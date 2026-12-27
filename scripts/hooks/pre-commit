@@ -1,0 +1,6 @@
+#!/bin/sh
+# Pre-commit: formatting, clippy and the no-interpreter guardrail. Run the full checks,
+# including the unit tests, with: pwsh scripts/check.ps1
+# Restore with: pwsh scripts/install-hooks.ps1
+root=$(git rev-parse --show-toplevel) || exit 1
+exec pwsh -NoProfile -File "$root/scripts/check.ps1" -NoTest

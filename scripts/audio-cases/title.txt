@@ -1,0 +1,34 @@
+at 1900 touch 160 120
+at 1930 untouch
+at 14200 touch 160 120
+at 14230 untouch
+at 14460 press A
+at 14480 release
+at 14800 text MIKU
+at 14810 enter
+at 15700 press B
+at 15720 release
+at 16150 press B
+at 16170 release
+at 16600 press B
+at 16620 release
+at 17050 press B
+at 17070 release
+at 17500 press B
+at 17520 release
+at 17950 press B
+at 17970 release
+at 18400 press B
+at 18420 release
+at 18850 press B
+at 18870 release
+at 20900 touch 55 80
+at 20940 untouch
+at 21400 press A
+at 21420 release
+at 24000 press A
+at 24020 release
+at 24500 press A
+at 24520 release
+at 25000 press A
+at 25020 release

@@ -1,0 +1,54 @@
+diff --git a/abi/recomp.h b/abi/recomp.h
+index b4e01e2..10b729a 100644
+--- a/abi/recomp.h
++++ b/abi/recomp.h
+@@ -5,6 +5,8 @@
+ 
+ #include <math.h>
+ #include <stdint.h>
++#include <stdio.h>
++#include <stdlib.h>
+ #include <string.h>
+ 
+ #define RECOMP_ABI 8
+@@ -36,6 +38,8 @@ typedef struct Host {
+        a host w/ more to do first (switching threads say) sets exit to EXIT_UNWIND
+        one that runs it in its own loop sets exit to EXIT_SVC and svc to the number */
+     void (*svc)(Context *, uint32_t number);
++    /* a compile-time override reports the guest entry it stands for */
++    void (*hook)(Context *, uint32_t address);
+ } Host;
+ 
+ /* why the code handed control back */
+@@ -518,7 +522,30 @@ static ALWAYS_INLINE uint64_t vfp_to_d_in(uint32_t fpscr, double value) {
+ }
+ #endif
+ 
+-#define vfp_to_s(c, value) vfp_to_s_in(FPSCR(c), (value))
++/* `MIRAI_NAN_SITE=1`: report the first VFP result that comes out a NaN, with the pc the engine
++   holds (the entry of the function running) and the return address it holds (the label the last
++   nested call came back to). Finding the op that first turns a value into a NaN beats reading
++   the copies of it downstream, and this is the only place every result passes through. */
++static int nan_site_left = -1;
++static __attribute__((noinline, cold)) void nan_site(uint32_t pc, uint32_t lr, uint32_t bits) {
++    if (nan_site_left < 0) {
++        const char *text = getenv("MIRAI_NAN_SITE");
++        nan_site_left = text ? atoi(text) : 0;
++        if (nan_site_left > 64) nan_site_left = 64;
++    }
++    if (nan_site_left > 0 && (bits & 0x7F800000u) == 0x7F800000u && (bits & 0x007FFFFFu)) {
++        nan_site_left--;
++        fprintf(stderr, "nan_site: pc=%08X lr=%08X bits=%08X ra=%p\n", pc, lr, bits, __builtin_return_address(0));
++    }
++}
++
++static ALWAYS_INLINE uint32_t vfp_to_s_checked(Context *ctx, float value) {
++    uint32_t bits = vfp_to_s_in(FPSCR(ctx), value);
++    if (nan_site_left != 0) nan_site(ctx->r[15], ctx->r[14], bits);
++    return bits;
++}
++
++#define vfp_to_s(c, value) vfp_to_s_checked((c), (value))
+ #define vfp_to_d(c, value) vfp_to_d_in(FPSCR(c), (value))
+ 
+ /* a double's result into the two singles holding it */

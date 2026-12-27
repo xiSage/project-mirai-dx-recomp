@@ -1,0 +1,18 @@
+[package]
+name = "core-link"
+description = "The smallest product that links zakuro-core, so 'no CPU interpreter' can be asserted on a real link"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+
+[lib]
+# A staticlib is a whole link of this crate and everything under it into one archive, COFF symbols intact.
+# That is what scripts/check-no-interp.ps1 reads: a PE exe or dll keeps its names in a .pdb only.
+crate-type = ["staticlib"]
+
+[features]
+# the self-test: the same product with the ARM interpreter in it, so the assertion is proven able to fail
+interp = ["zakuro-core/interp"]
+
+[dependencies]
+zakuro-core = { workspace = true }

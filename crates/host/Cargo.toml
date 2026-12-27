@@ -1,0 +1,42 @@
+[package]
+name = "mirai-host"
+description = "Host for the code 3dsrecomp generates from Project Mirai Deluxe"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+
+[[bin]]
+name = "mirai-host"
+path = "src/main.rs"
+
+[features]
+# the product path draws on the host's GPU (Vulkan is the main path, the software rasterizer only
+# exists for differential comparison); `--no-default-features` brings it back
+default = ["vulkan"]
+vulkan = ["zakuro-gpu/vulkan"]
+
+[dependencies]
+ctr-rom.workspace = true
+title-mirai.workspace = true
+recomp-abi.workspace = true
+host-ui.workspace = true
+zakuro-cpu.workspace = true
+zakuro-interp.workspace = true
+zakuro-gpu.workspace = true
+png.workspace = true
+# the same facade the vendored GPU logs through: `MIRAI_LOG` turns its lines on, and a draw that
+# paints nothing says why (clipped, culled, or failed depth/stencil/alpha)
+log = "0.4"
+sdl3 = { version = "0.23.0", features = ["raw-window-handle", "build-from-source", "hidapi"] }
+serde = { version = "1.0.229", features = ["derive"] }
+toml = "1.2.3"
+directories = "6.0.0"
+cpal = "0.18.2"
+
+[target.'cfg(windows)'.dependencies]
+windows = { version = "0.62.2", features = ["Win32_Globalization", "Win32_Media_Audio", "Win32_Media_Multimedia", "Win32_Security", "Win32_System_Com_StructuredStorage", "Win32_System_Threading", "Win32_System_Variant", "Win32_UI_Controls_Dialogs", "Win32_UI_WindowsAndMessaging"] }
+
+[target.'cfg(unix)'.dependencies]
+# the guest needs a deeper main-thread stack than the usual 8 MiB, and Linux takes that from
+# the resource limit, not from a link argument
+libc = "0.2"

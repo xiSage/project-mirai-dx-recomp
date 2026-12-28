@@ -1,0 +1,7 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="128" height="128" viewBox="0 0 128 128">
+  <title>Project Mirai DX Recomp</title>
+  <path fill="#111723" stroke="#2f3d51" stroke-width="3" d="M35 3H93C112 3 125 16 125 35V93C125 112 112 125 93 125H35C16 125 3 112 3 93V35C3 16 16 3 35 3Z"/>
+  <path fill="#5de2d0" d="M31 80 38 32Q39 25 46 25H51Q55 25 58 31L69 55 91 28Q94 24 99 24H103Q110 24 109 32L100 88C98 101 74 107 68 96 62 84 78 75 85 77L89 53 73 73Q65 82 59 72L51 54 45 93C43 106 18 112 13 100 8 88 22 79 31 80Z"/>
+  <path fill="#ff9ebb" d="M22 18Q25 30 35 32Q24 35 20 46Q18 35 7 33Q18 30 22 18Z"/>
+  <path fill="#ff9ebb" d="M111 90Q112 99 121 101Q112 103 109 112Q108 103 99 101Q108 99 111 90Z"/>
+</svg>

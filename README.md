@@ -1,4 +1,4 @@
-# Project Mirai DX Recomp
+# ![Project Mirai DX Recomp](assets/brand/logo.svg)
 
 Native host runtime for *Hatsune Miku: Project Mirai Deluxe* (Japanese release). The host runs
 game code recompiled ahead of time by [3dsrecomp](https://github.com/fearkov/3dsrecomp) and

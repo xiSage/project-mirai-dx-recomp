@@ -15,6 +15,9 @@ path = "src/main.rs"
 default = ["vulkan"]
 vulkan = ["zakuro-gpu/vulkan"]
 
+[build-dependencies]
+winresource = { version = "0.1", default-features = false }
+
 [dependencies]
 ctr-rom.workspace = true
 title-mirai.workspace = true

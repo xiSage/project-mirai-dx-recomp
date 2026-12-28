@@ -55,6 +55,7 @@ function Get-SourceFiles([string]$kind) {
     $files = if ($kind -eq 'host') {
         # the host links the vendored runtime and the ABI crate, so their sources count too
         @(Get-FilesUnder 'crates' @('.rs', '.toml')) +
+        @((Join-Path $root 'assets\brand\icon.ico')) +
         @(Get-FilesUnder 'vendor\zakuro' @('.rs', 'Cargo.toml', 'Cargo.lock')) +
         @(Get-FilesUnder 'vendor\recomp-abi' @('.rs', 'Cargo.toml')) +
         @((Join-Path $root 'Cargo.toml'), (Join-Path $root 'Cargo.lock'))

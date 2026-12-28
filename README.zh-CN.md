@@ -1,4 +1,4 @@
-# Project Mirai DX Recomp
+# ![Project Mirai DX Recomp](assets/brand/logo.svg)
 
 《初音未来：未来计划 豪华版》（日版）的原生宿主运行时。宿主运行由
 [3dsrecomp](https://github.com/fearkov/3dsrecomp) 提前重编译的游戏代码，并提供这款游戏需要的
